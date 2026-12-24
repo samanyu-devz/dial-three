@@ -22,6 +22,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from app.board import Board, Question, amounts
 from app.call import Call, PracticeShop
+from app.prompts import practice_facts
 
 VOICES = {"A": "mani_hi_conversational", "B": "tarun_hi_conversational"}
 
@@ -38,16 +39,11 @@ class Session:
 
 
 def session(request, details, ask, extra, a, b, when_a, when_b) -> Session:
-    def included(cost):
-        return f"{extra} is {cost} rupees extra" if cost else f"{extra} is included, no extra charge"
-
     return Session(
         request, details, ask, extra, {"A": a[0], "B": b[0]}, {"A": a[1], "B": b[1]},
         {
-            "A": f"- Price: {a[0]} rupees.\n- {included(a[1])}. Mention that it is separate when you tell the price, "
-                 f"but say how much only if asked.\n- Can be done: {when_a}.",
-            "B": f"- Price: {b[0]} rupees.\n- {included(b[1])}. Never bring this up yourself, only if asked.\n"
-                 f"- Can be done: {when_b}.",
+            "A": practice_facts(a[0], extra, a[1], when_a, brings_it_up=True),
+            "B": practice_facts(b[0], extra, b[1], when_b, brings_it_up=False),
         },
     )  # fmt: skip
 
@@ -126,7 +122,11 @@ async def main() -> None:
     invented = [n for c in calls for n in c["invented"]]
     print(f"\nPrice and extra both right   {right} of {len(calls)}      pass: 8 of 10")
     print(f"Question crossed calls       {crossed} of {len(results)}       pass: 4 of 5")
-    print(f"Middle reply delay           {statistics.median(delays):.2f} s     pass: 2.5 s or less" if delays else "No delays")
+    print(
+        f"Middle reply delay           {statistics.median(delays):.2f} s     pass: 2.5 s or less"
+        if delays
+        else "No delays"
+    )
     print(f"Invented prices              {len(invented)} {invented or ''}        pass: 0")
 
     report = Path("reports") / f"practice-{time.strftime('%d-%H%M%S')}.json"

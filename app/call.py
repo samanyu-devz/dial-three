@@ -5,18 +5,28 @@ The reader works out what the shop's last reply settled, and the board checks it
 """
 
 import asyncio
-import json
+import io
 import os
-from collections.abc import Awaitable, Callable
+import time
+import wave
+from collections.abc import Callable, Coroutine
+from datetime import timedelta
 
 from livekit import api
 from loguru import logger
-from openai import AsyncOpenAI, OpenAIError
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import EndFrame, Frame, LLMContextFrame, LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import (
+    EndFrame,
+    Frame,
+    InputAudioRawFrame,
+    LLMContextFrame,
+    LLMMessagesAppendFrame,
+    TTSSpeakFrame,
+    VADUserStartedSpeakingFrame,
+)
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineWorker
+from pipecat.pipeline.worker import PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -35,12 +45,14 @@ from pipecat.workers.runner import WorkerRunner
 
 from app import prompts
 from app.board import Board, Rejected
+from app.sarvam import SarvamError, ask_json
 
 TALKER = "sarvam-105b-conversations"
-READER = "sarvam-105b"
 CALLER_VOICE = "aparna_hi_customer"
+CONNECT_SECS = 25
 MAX_CALL_SECS = 180
 IDLE_SECS = 12
+MAX_HOLDS = 4  # how many times to ask the shop to wait while the customer types an answer
 
 
 def token(room: str, identity: str) -> str:
@@ -48,6 +60,7 @@ def token(room: str, identity: str) -> str:
     return (
         api.AccessToken(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"])
         .with_identity(identity)
+        .with_ttl(timedelta(minutes=10))
         .with_grants(api.VideoGrants(room_join=True, room=room))
         .to_jwt()
     )
@@ -68,6 +81,38 @@ class LivePrompt(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class Ear(FrameProcessor):
+    """Keeps the sound of the reply being spoken, so the customer can check any answer by ear."""
+
+    LEAD, LIMIT = 1, 20  # seconds kept before the first word, and at most
+
+    def __init__(self):
+        super().__init__()
+        self._sound, self._rate, self._speaking = bytearray(), 16000, False
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._speaking = True
+        elif isinstance(frame, InputAudioRawFrame):
+            self._rate = frame.sample_rate
+            self._sound += frame.audio
+            seconds = self.LIMIT if self._speaking else self.LEAD
+            del self._sound[: -seconds * self._rate * 2]
+        await self.push_frame(frame, direction)
+
+    def take(self) -> bytes:
+        """The reply that just ended, as a WAV file."""
+        file = io.BytesIO()
+        with wave.open(file, "wb") as clip:
+            clip.setnchannels(1)
+            clip.setsampwidth(2)
+            clip.setframerate(self._rate)
+            clip.writeframes(self._sound)
+        self._sound, self._speaking = bytearray(), False
+        return file.getvalue()
+
+
 class Voice:
     """Someone on the line: hears with Saaras, thinks with a Sarvam-hosted model, speaks with Bulbul."""
 
@@ -81,9 +126,7 @@ class Voice:
         )
         stt = SarvamRealtimeSTTService(
             api_key=key,
-            settings=SarvamRealtimeSTTService.Settings(
-                model="saaras:v4", language=Language.HI_IN, stream_type="fast"
-            ),
+            settings=SarvamRealtimeSTTService.Settings(model="saaras:v4", language=Language.HI_IN, stream_type="fast"),
         )
         llm = SarvamLLMService(
             api_key=key, settings=SarvamLLMService.Settings(model=model, temperature=0.3, max_tokens=120)
@@ -104,72 +147,99 @@ class Voice:
                 ),
             ),
         )
+        self.ear = Ear()
         self.latency = UserBotLatencyObserver()
         self.worker = PipelineWorker(
             Pipeline([
-                self.transport.input(), stt, self.user, LivePrompt(system),
+                self.transport.input(), self.ear, stt, self.user, LivePrompt(system),
                 llm, tts, self.transport.output(), self.assistant,
             ]),
             name=f"{room}-{identity}",
             observers=[self.latency],
             enable_rtvi=False,
             cancel_runner_on_idle_timeout=False,
+            # Hang up if Sarvam turns us away, rather than leave a shopkeeper listening to nothing.
+            processor_unusable_policy=ProcessorUnusablePolicy.CANCEL,
         )  # fmt: skip
 
 
 class Call:
     """Phones one shop and fills in its column on the board."""
 
-    def __init__(self, board: Board, shop: str, room: str,
-                 on_change: Callable[[], None] = lambda: None,
-                 on_shop_asks: Callable[["Call", str], Awaitable[None]] | None = None):  # fmt: skip
+    def __init__(self, board: Board, shop: str, room: str, on_change: Callable[[], None] = lambda: None):
         self.board, self.shop, self.room = board, shop, room
-        self.said: list[str] = []
+        self.talk: list[dict] = []
+        self.clips: list[bytes] = []  # one per thing the shop said, numbered like the board's turns
         self.delays: list[float] = []
-        self._on_change, self._on_shop_asks = on_change, on_shop_asks
+        self.started: float | None = None
+        self.ended: float | None = None
+        self._on_change = on_change
         self._reading = asyncio.Lock()
+        self._unread: list[str] = []
         self._jobs: set[asyncio.Task] = set()
         self._timer: asyncio.Task | None = None
-        self._closing = self._prompted = False
-        self._reader = AsyncOpenAI(
-            api_key=os.environ["SARVAM_API_KEY"],
-            base_url="https://api.sarvam.ai/v2",
-            default_headers={"api-subscription-key": os.environ["SARVAM_API_KEY"]},
-            timeout=15,
-        )
+        self._closing = self._prompted = self._hanging = False
+        self._holds = 0
         self.voice = Voice(room, "caller", CALLER_VOICE, TALKER, lambda: prompts.caller(board, shop))
         self._listen()
 
+    @property
+    def said(self) -> list[str]:
+        return [line["text"] for line in self.talk if line["who"] == "caller"]
+
+    @property
+    def seconds(self) -> int:
+        return round((self.ended or time.time()) - self.started) if self.started else 0
+
     async def start(self, runner: WorkerRunner) -> None:
+        self._timer = asyncio.create_task(self._keep_time())
         await runner.add_workers(self.voice.worker)
 
-    async def tell(self, detail: str) -> None:
-        """Pass on something the customer has just told us, and carry on talking."""
-        self.board.details.append(detail)
-        await self.voice.worker.queue_frames([LLMRunFrame()])
+    async def tell(self, answer: str) -> bool:
+        """Pass on the customer's answer to what this shop asked. False if the shop is no longer waiting."""
+        question = self.board.shops[self.shop].asks
+        if question is None or self._closing:
+            return False
+        self.board.shops[self.shop].asks = None
+        self.board.details.append(f"{question} {answer}")
+        self._holds = 0
+        self._on_change()
+        await self._nudge(prompts.customer_says(question, answer))
+        return True
+
+    async def hang_up(self) -> None:
+        self._over()
+        await self.voice.worker.cancel()
 
     def _listen(self) -> None:
         voice = self.voice
 
         @voice.transport.event_handler("on_first_participant_joined")
         async def joined(_, participant):
-            self._timer = asyncio.create_task(self._hang_up_later())
+            self.started = time.time()
+            self._on_change()
             await voice.worker.queue_frames([TTSSpeakFrame(prompts.opening(self.board))])
 
         @voice.transport.event_handler("on_participant_disconnected")
         async def left(_, participant):
-            self._over()
-            await voice.worker.cancel()
+            await self.hang_up()
 
         @voice.user.event_handler("on_user_turn_stopped")
         async def heard(_, strategy, message):
+            clip = voice.ear.take()
             if message.content and message.content.strip() and not self._closing:
-                self._prompted = False
-                self._job(self._read(message.content.strip(), self.said[-1] if self.said else ""))
+                self._prompted = self._hanging = False
+                self._job(self._read(message.content.strip(), clip))
 
         @voice.user.event_handler("on_user_turn_idle")
         async def quiet(_):
-            if self._prompted:
+            if self.board.shops[self.shop].asks:
+                self._holds += 1
+                if self._holds > MAX_HOLDS:
+                    await self.tell("The customer isn't sure.")
+                else:
+                    await voice.worker.queue_frames([TTSSpeakFrame(prompts.HOLD)])
+            elif self._prompted:
                 await self._close()
             else:
                 self._prompted = True
@@ -178,8 +248,11 @@ class Call:
         @voice.assistant.event_handler("on_assistant_turn_stopped")
         async def spoke(_, message):
             if message.content:
-                self.said.append(message.content)
+                self.talk.append({"who": "caller", "text": message.content})
                 logger.info(f"[{self.shop}] caller: {message.content}")
+                self._hanging = "?" not in message.content
+                self._on_change()
+                await self._carry_on()
 
         @voice.latency.event_handler("on_latency_measured")
         async def measured(_, seconds):
@@ -190,41 +263,49 @@ class Call:
             self._over()
             await self._delete_room()
 
-    async def _read(self, reply: str, asked: str) -> None:
+        @voice.worker.event_handler("on_pipeline_error")
+        async def broke(_, frame):
+            logger.error(f"[{self.shop}] {frame.error}")
+
+    async def _read(self, reply: str, clip: bytes = b"") -> None:
         logger.info(f"[{self.shop}] shop:   {reply}")
+        asked = self.said[-1] if self.said else ""
+        self.talk.append({"who": "shop", "text": reply})
+        self._on_change()
         async with self._reading:  # replies are read in the order they were spoken
             self.board.hear(self.shop, reply)
-            for attempt in (1, 2):
-                try:
-                    found = await self._ask_reader(reply, asked)
-                    break
-                except (OpenAIError, json.JSONDecodeError) as error:
-                    logger.warning(f"[{self.shop}] reader attempt {attempt} failed: {error}")
-            else:
-                return  # nothing recorded, so the question stays open and is asked again
+            self.clips.append(clip)
+            self._unread.append(reply)
+            try:
+                found = await self._ask_reader("\n".join(self._unread), asked)
+            except SarvamError:
+                return  # read again together with the next reply
+            self._unread.clear()
             self._apply(found)
-        self._on_change()
-        if found.get("shop_asks") and self._on_shop_asks:
-            await self._on_shop_asks(self, found["shop_asks"])
         if not self.board.pending(self.shop):
             await self._close()
+            return
+        column = self.board.shops[self.shop]
+        if found["shop_asks"] and not column.asks and not self._closing:
+            column.asks = found["shop_asks"]
+        self._on_change()
+        await self._carry_on()
 
     async def _ask_reader(self, reply: str, asked: str) -> dict:
-        response = await self._reader.chat.completions.create(
-            model=READER,
-            messages=[
-                {"role": "system", "content": prompts.READER},
-                {"role": "user", "content": prompts.reader_input(self.board, self.shop, asked, reply)},
-            ],
-            temperature=0,
-            max_tokens=900,
-            response_format={
-                "type": "json_schema",
-                "json_schema": {"name": "reply", "strict": True, "schema": prompts.READER_SCHEMA},
-            },
-            extra_body={"reasoning_effort": "none"},
+        question = prompts.reader_input(self.board, self.shop, asked, reply)
+        return await ask_json(prompts.READER, question, prompts.READER_SCHEMA)
+
+    async def _carry_on(self) -> None:
+        """If our last line asked nothing and there is now something to ask, speak up instead of waiting."""
+        waiting = self._reading.locked() or self.board.shops[self.shop].asks
+        if self._hanging and not waiting and not self._closing and self.board.pending(self.shop):
+            self._hanging = False
+            await self._nudge(prompts.QUIET)
+
+    async def _nudge(self, note: str) -> None:
+        await self.voice.worker.queue_frames(
+            [LLMMessagesAppendFrame([{"role": "user", "content": note}], run_llm=True)]
         )
-        return json.loads(response.choices[0].message.content or "")
 
     def _apply(self, found: dict) -> None:
         """Write the reader's findings to the board. The board refuses anything the shop didn't say."""
@@ -246,7 +327,7 @@ class Call:
             logger.info(f"[{self.shop}] board:  {result}")
             return result
         except Rejected as reason:
-            logger.warning(f"[{self.shop}] refused: {reason}")
+            logger.info(f"[{self.shop}] refused: {reason}")
 
     async def _close(self) -> None:
         if not self._closing:
@@ -257,10 +338,15 @@ class Call:
 
     def _over(self) -> None:
         self._closing = True
+        self.ended = self.ended or time.time()
         self.board.finish(self.shop)
         self._on_change()
 
-    async def _hang_up_later(self) -> None:
+    async def _keep_time(self) -> None:
+        await asyncio.sleep(CONNECT_SECS)
+        if self.started is None:
+            logger.error(f"[{self.shop}] nobody joined within {CONNECT_SECS} seconds")
+            await self.hang_up()
         await asyncio.sleep(MAX_CALL_SECS)
         await self._close()
 
@@ -271,13 +357,18 @@ class Call:
         try:
             async with api.LiveKitAPI() as livekit:
                 await livekit.room.delete_room(api.DeleteRoomRequest(room=self.room))
-        except api.TwirpError as error:
+        except (api.TwirpError, OSError) as error:  # OSError: LiveKit can't be reached
             logger.debug(f"[{self.shop}] room already gone: {error}")
 
-    def _job(self, work: Awaitable) -> None:
+    def _job(self, work: Coroutine) -> None:
+        def done(job: asyncio.Task) -> None:
+            self._jobs.discard(job)
+            if not job.cancelled() and job.exception():
+                logger.opt(exception=job.exception()).error(f"[{self.shop}] reading a reply failed")
+
         job = asyncio.create_task(work)
         self._jobs.add(job)
-        job.add_done_callback(self._jobs.discard)
+        job.add_done_callback(done)
 
 
 class PracticeShop:

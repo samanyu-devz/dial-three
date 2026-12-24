@@ -2,4 +2,5 @@ pipecat-ai[livekit,sarvam]==1.19.0
 fastapi
 uvicorn
 python-dotenv
+segno
 pytest

@@ -15,18 +15,42 @@ MULTIPLIERS = {
 }  # fmt: skip
 WHOLE = {"डेढ": 1.5, "dedh": 1.5, "ढाई": 2.5, "dhai": 2.5}
 OFFSET = {"सवा": 0.25, "sava": 0.25, "साढे": 0.5, "sadhe": 0.5, "पौने": -0.25, "paune": -0.25}
-# shortcut: number words stop at ten, extend if Saaras writes bigger ones as words
-WORDS = {w: n for n, w in enumerate("एक दो तीन चार पांच छह सात आठ नौ दस".split(), 1)} | {"पाँच": 5, "छे": 6}
-
+PERCENT = {"%", "percent", "प्रतिशत", "परसेंट", "फीसदी"}
 FILLER = {"charge", "charges", "extra", "alag", "included", "cost", "price", "rate", "ka", "ki", "ke", "kitna"}
 
 
 def tokens(text: str) -> list[str]:
-    """Lowercase words and numbers, ignoring punctuation and the Hindi nukta dot."""
+    """Lowercase words and numbers, ignoring punctuation and the usual Hindi spelling differences."""
     text = unicodedata.normalize("NFKC", text).casefold().replace("\u093c", "")
+    text = text.replace("ँ", "ं").replace("न्", "ं")
     text = re.sub(r"(?<=\d),(?=\d)", "", text)
     text = re.sub(r"(?<=\d)(?=[^\W\d])", " ", text)
     return re.findall(r"\d+(?:\.\d+)?|[^\s\d.,;:!?।₹\"'()/\-–—]+", text)
+
+
+HINDI_1_TO_99 = """
+एक दो तीन चार पांच छह सात आठ नौ दस
+ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस
+इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस
+इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस
+इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास
+इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ
+इकसठ बासठ तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर
+इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी अस्सी
+इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी नब्बे
+इक्यानवे बानवे तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे
+"""
+WORDS = {word: n for n, word in enumerate(tokens(HINDI_1_TO_99), 1)} | {"छे": 6, "छः": 6, "अट्ठारह": 18}
+
+
+def percents(text: str) -> set[float]:
+    """Every rate in the text: '18%', '18 प्रतिशत', 'अठारह परसेंट'."""
+    words = tokens(text)
+    return {
+        float(WORDS.get(word, word))
+        for word, unit in zip(words, words[1:])
+        if unit in PERCENT and (word in WORDS or word[0].isdigit())
+    }
 
 
 def amounts(text: str) -> set[int]:
@@ -50,6 +74,9 @@ def amounts(text: str) -> set[int]:
             found.discard(total + (current or 0))
             total, current, offset = total + value, None, 0.0
             found |= {value, total}
+        elif token in PERCENT and current is not None:
+            found -= {current, total + current}
+            total, current, offset = 0.0, None, 0.0
         else:
             total, current, offset = 0.0, None, 0.0
     return {int(n) for n in found if n > 0 and n == int(n)}
@@ -71,6 +98,7 @@ class Answer:
     turn: int
     amount: int | None = None
     refused: bool = False
+    percent: float | None = None  # an extra given as a rate, such as 18% GST
 
 
 @dataclass
@@ -79,6 +107,8 @@ class Shop:
     live: bool = True
     heard: list[str] = field(default_factory=list)
     answers: dict[str, Answer] = field(default_factory=dict)
+    unclear: set[str] = field(default_factory=set)  # answered, but not in a way we could use
+    asks: str | None = None  # what this shop wants to know from the customer
 
 
 class Rejected(ValueError):
@@ -103,15 +133,22 @@ class Board:
         question = self.questions.get(question_id)
         if question is None:
             raise Rejected(f"unknown question {question_id!r}")
+        self.shops[shop].unclear.add(question_id)  # until everything below passes
         turn = self._turn_of(shop, quote)
+        said = self.shops[shop].heard[turn]
+        percent = None
         if refused:
             amount = None
         elif question.kind == "price" and not amount:
             raise Rejected("a price needs an amount")
-        if amount and amount not in amounts(self.shops[shop].heard[turn]):
+        elif question.kind == "extra" and amount != 0 and amount not in amounts(said):
+            if rates := percents(said) & percents(quote):
+                amount, percent = None, max(rates)
+        if amount and amount not in amounts(said):
             raise Rejected(f"{amount} was not said")
-        answer = Answer(value, quote, turn, amount, refused)
+        answer = Answer(value, quote, turn, amount, refused, percent)
         self.shops[shop].answers[question_id] = answer
+        self.shops[shop].unclear.discard(question_id)
         return answer
 
     def add_question(self, shop: str, label: str, ask: str, quote: str, kind: str = "extra") -> tuple[Question, bool]:
@@ -139,6 +176,7 @@ class Board:
 
     def finish(self, shop: str) -> None:
         self.shops[shop].live = False
+        self.shops[shop].asks = None
 
     def total(self, shop: str) -> tuple[int | None, bool]:
         """The known total, and whether every part of it is known."""
@@ -147,8 +185,9 @@ class Board:
         priced = [a for q in costs if q.kind == "price" and (a := answers.get(q.id)) and a.amount]
         if not priced:
             return None, False
-        known = sum(a.amount for q in costs if (a := answers.get(q.id)) and a.amount)
-        return known, all((a := answers.get(q.id)) and a.amount is not None for q in costs)
+        given = [a for q in costs if (a := answers.get(q.id)) and not a.refused]
+        known = sum(a.amount or 0 for a in given) * (100 + sum(a.percent or 0 for a in given)) / 100
+        return round(known), not any(self._open(shop, q) or answers[q.id].refused for q in costs)
 
     def cheapest(self) -> tuple[str | None, list[str]]:
         """The lowest fully known total, and the shops that could still turn out cheaper."""
@@ -174,6 +213,7 @@ class Board:
                 {
                     "name": shop.name,
                     "live": shop.live,
+                    "asks": shop.asks,
                     "total": self.total(shop.name)[0],
                     "complete": self.total(shop.name)[1],
                     "cells": {q.id: self._cell(shop, q) for q in self.questions.values()},
@@ -188,7 +228,7 @@ class Board:
         answer = self.shops[shop].answers.get(question.id)
         if answer is None:
             return True
-        return question.kind == "extra" and answer.amount is None and not answer.refused
+        return question.kind == "extra" and answer.amount is None and answer.percent is None and not answer.refused
 
     def _cell(self, shop: Shop, question: Question) -> dict:
         answer = shop.answers.get(question.id)

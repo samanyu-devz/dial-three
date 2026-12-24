@@ -1,0 +1,141 @@
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import planner, server
+from tests import scripted
+
+NAMES = ["Sharma Cooling", "Cool Point", "Verma AC"]
+
+
+@pytest.fixture
+def client(monkeypatch):
+    for name, value in scripted.FAKE_KEYS.items():
+        monkeypatch.setenv(name, value)
+    scripted.install(monkeypatch.setattr)
+    monkeypatch.setattr(scripted.ScriptedCall, "pause", 0.02)
+    monkeypatch.setattr(server, "requests_allowed", server.Allowance(3))
+    with TestClient(server.app) as client:
+        yield client
+    assert not server.sessions
+
+
+def start(client) -> str:
+    response = client.post("/api/requests", json={"text": "1.5 ton AC service", "shops": NAMES})
+    assert response.status_code == 201
+    return f"/api/requests/{response.json()['id']}"
+
+
+def state(url) -> dict:
+    return server.sessions[url.split("/")[-1]].view()
+
+
+def wait_for(url, ready) -> dict:
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if ready(view := state(url)):
+            return view
+        time.sleep(0.02)
+    raise AssertionError(json.dumps(view, ensure_ascii=False, indent=1))
+
+
+def test_three_calls_fill_one_table(client):
+    url = start(client)
+    for n in range(3):
+        assert client.post(f"{url}/shops/{n}/practice").status_code == 204
+    wait_for(url, lambda v: v["shops"][1]["asks"])
+    assert client.post(f"{url}/shops/1/tell", json={"answer": "Voltas"}).status_code == 204
+    assert client.post(f"{url}/shops/1/tell", json={"answer": "Voltas"}).status_code == 409
+    done = wait_for(url, lambda v: all(s["state"] == "done" for s in v["shops"]))
+
+    first, second, third = done["shops"]
+    raised = {q["label"]: q["raised_by"] for q in done["questions"] if q["raised_by"]}
+    assert raised == {"Gas refill": NAMES[0], "GST": NAMES[2]}
+    assert second["cells"]["gas_refill"]["amount"] == 0, "raised by the first shop, answered by the second"
+    assert (second["total"], second["complete"]) == (750, True)
+    assert third["cells"]["gas_refill"]["state"] == "wont_say" and not third["complete"]
+    assert done["cheapest"] == NAMES[1]
+
+    turn = first["cells"]["price"]["turn"]
+    clip = client.get(f"{url}/shops/0/clips/{turn}")
+    assert clip.headers["content-type"] == "audio/wav" and clip.content[:4] == b"RIFF"
+    assert client.get(f"{url}/shops/0/clips/99").status_code == 404
+
+
+def test_a_shop_link_answers_only_its_own_call_once(client):
+    url = start(client)
+    link = state(url)["shops"][0]["link"]
+    assert client.get(f"/api/shops/{link}").json()["state"] == "ringing"
+    pass_ = client.post(f"/api/shops/{link}/answer").json()
+    assert set(pass_) == {"url", "token"}
+    assert client.post(f"/api/shops/{link}/answer").status_code == 409
+    assert [s["state"] for s in state(url)["shops"]][1:] == ["ringing", "ringing"]
+    assert client.get("/api/shops/guess").status_code == 404
+
+
+def test_a_shop_can_decline_or_be_skipped(client):
+    url = start(client)
+    shops = state(url)["shops"]
+    assert client.post(f"/api/shops/{shops[0]['link']}/decline").status_code == 204
+    assert client.post(f"{url}/shops/1/skip").status_code == 204
+    assert [s["state"] for s in state(url)["shops"]] == ["skipped", "skipped", "ringing"]
+    assert client.post(f"/api/shops/{shops[0]['link']}/answer").status_code == 409
+
+
+def test_bad_requests_are_turned_away(client, monkeypatch):
+    def send(**change):
+        body = {"text": "1.5 ton AC service", "shops": NAMES} | change
+        return client.post("/api/requests", json=body).status_code
+
+    assert send(text="AC") == 422 and send(text="x" * 401) == 422
+    assert send(shops=NAMES[:2]) == 422 and send(shops=["Same", "Same", "Other"]) == 422
+    assert client.post("/api/voice-note", content=b"x", headers={"content-type": "text/html"}).status_code == 415
+    big = b"x" * (server.MAX_AUDIO_BYTES + 1)
+    assert client.post("/api/voice-note", content=big, headers={"content-type": "audio/webm"}).status_code == 413
+    assert [send() for _ in range(4)] == [201, 201, 201, 429]
+
+
+def test_calls_stop_and_everything_goes_when_a_request_expires(client, monkeypatch):
+    url = start(client)
+    client.post(f"{url}/shops/0/practice")
+    session = server.sessions[url.split("/")[-1]]
+    client.portal.call(session.close)
+    assert session.seats[0].call.ended
+    assert client.get(f"{url}/events").status_code == 404
+    assert client.get(f"{url}/shops/0/clips/0").status_code == 404
+
+
+def test_no_more_calls_than_the_limit(client, monkeypatch):
+    monkeypatch.setattr(server, "MAX_LIVE_CALLS", 2)
+    monkeypatch.setattr(scripted.ScriptedCall, "pause", 5)
+    url = start(client)
+    assert [client.post(f"{url}/shops/{n}/practice").status_code for n in range(3)] == [204, 204, 503]
+
+
+def test_practice_shops_differ_and_only_the_first_volunteers_the_extra():
+    facts = [planner.practice_facts(scripted.PLAN, n) for n in range(3)]
+    assert "Price: 600" in facts[0] and "Price: 750" in facts[1] and "Price: 550" in facts[2]
+    assert ["Mention that it is separate" in f for f in facts] == [True, False, False]
+
+
+def test_the_code_to_scan_uses_the_public_address(client, monkeypatch):
+    url = start(client)
+    link = state(url)["shops"][0]["link"]
+    seen = []
+    make = server.segno.make
+    monkeypatch.setattr(server.segno, "make", lambda text, **options: seen.append(text) or make(text, **options))
+    image = client.get(f"{url}/shops/0/qr")
+    monkeypatch.setenv("PUBLIC_URL", "https://phones.example/")
+    client.get(f"{url}/shops/0/qr")
+    assert seen == [f"http://testserver/s/{link}", f"https://phones.example/s/{link}"]
+    assert image.headers["content-type"] == "image/svg+xml" and b"xmlns=" in image.content
+
+
+def test_a_call_that_drops_before_a_word_is_said_counts_as_failed(client, monkeypatch):
+    monkeypatch.setattr(scripted.ScriptedCall, "pause", 5)
+    url = start(client)
+    client.post(f"{url}/shops/0/practice")
+    client.portal.call(server.sessions[url.split("/")[-1]].seats[0].call.hang_up)
+    assert state(url)["shops"][0]["state"] == "failed"

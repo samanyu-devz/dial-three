@@ -115,3 +115,27 @@ def test_a_shop_that_wont_say_is_a_normal_answer(board):
     assert [q.id for q in board.pending("A")] == ["when"]
     assert board.snapshot()["shops"][0]["cells"]["price"]["state"] == "wont_say"
     assert board.total("A") == (None, False)
+
+
+@pytest.mark.parametrize("text, expected", [("पन्द्रह सौ लगेंगे", 1500), ("साढ़े बारह सौ", 1250), ("पचहत्तर रुपये", 75)])
+def test_amounts_understands_hindi_number_words(text, expected):
+    assert expected in amounts(text)
+
+
+def test_a_percentage_is_added_to_the_whole_bill_not_read_as_rupees(board):
+    board.hear("A", "2500 लगेगा, 18% GST अलग")
+    board.record("A", "price", "₹2,500", "2500 लगेगा", 2500)
+    gst, _ = board.add_question("A", "GST", "GST अलग है?", "18% GST अलग")
+    for claimed in (18, None):
+        assert board.record("A", gst.id, "18% extra", "18% GST अलग", claimed).percent == 18
+    assert gst not in board.pending("A")
+    assert board.total("A") == (2950, True)
+
+
+def test_an_answer_we_could_not_use_is_marked_unclear_until_it_is(board):
+    board.hear("A", "2500 लगेगा")
+    with pytest.raises(Rejected):
+        board.record("A", "price", "₹2,200", "2500 लगेगा", 2200)
+    assert board.shops["A"].unclear == {"price"}
+    board.record("A", "price", "₹2,500", "2500 लगेगा", 2500)
+    assert not board.shops["A"].unclear

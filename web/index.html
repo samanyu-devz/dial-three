@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="An AI phones three shops at once in Hindi and puts their answers in one table.">
+<title>Dial Three</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='5' fill='%23ffcf24'/><g fill='%2317308c'><rect x='6' y='7' width='5' height='18'/><rect x='13.5' y='7' width='5' height='18'/><rect x='21' y='7' width='5' height='18'/></g></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wdth,wght@75..125,400..800&display=swap">
+<style>
+  :root { --yellow: #ffcf24; --blue: #17308c; --ink: #0e1a4a; --red: #b92318; --rule: #c9d0ea; --tint: #f1f4ff; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; color: var(--ink); background: #fff; font: 400 1.0625rem/1.45 "Anek Devanagari", system-ui, sans-serif; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; border-radius: 4px; padding: .72rem 1.1rem .5rem; font-weight: 600; background: var(--blue); color: #fff; }
+  button:hover { background: var(--ink); }
+  button:disabled { opacity: .6; cursor: progress; }
+  :focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
+  .plain { background: none; color: var(--blue); padding: .3rem 0; text-decoration: underline; text-underline-offset: .2em; font-weight: 500; }
+  .plain:hover { background: none; color: var(--ink); }
+  .wrap { max-width: 76rem; margin: 0 auto; padding: 0 clamp(1rem, 4vw, 3rem); }
+
+  /* The painted board */
+  .board { background: var(--yellow); color: var(--blue); border-bottom: 10px solid var(--blue); }
+  .board .wrap { padding-top: 1.5rem; padding-bottom: clamp(2rem, 5vw, 4rem); }
+  .name { font-weight: 700; font-size: 1.25rem; margin: 0; }
+  .pitch { display: grid; gap: clamp(2rem, 5vw, 5rem); grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: end; margin-top: clamp(2rem, 7vw, 6rem); }
+  h1 { font-size: clamp(1.9rem, 4.35vw, 3.75rem); font-weight: 800; font-stretch: 125%; line-height: 1.08; letter-spacing: -.015em; margin: 0; }
+  h1 span { display: block; white-space: nowrap; }
+  form label { font-weight: 600; display: block; margin-bottom: .35rem; }
+  textarea, input { width: 100%; border: 2px solid var(--blue); border-radius: 4px; background: #fff; color: var(--ink); padding: .7rem .7rem .45rem; }
+  textarea { font-size: 1.3rem; line-height: 1.35; min-height: 6.2rem; resize: vertical; display: block; }
+  .top { display: flex; justify-content: space-between; align-items: baseline; }
+  .examples { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.1rem; margin: .3rem 0 1.1rem; }
+  .names { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; border: 0; padding: 0; margin: 0 0 1.25rem; }
+  .names legend { font-weight: 600; margin-bottom: .35rem; padding: 0; }
+  .go { font-size: 1.25rem; padding: 1.05rem 1.6rem .75rem; width: 100%; }
+  .problem { color: var(--red); font-weight: 600; margin: .75rem 0 0; background: #fff; padding: .5rem .7rem; border-radius: 4px; }
+  .problem:empty { display: none; }
+  .rules { max-width: 62ch; margin: 2rem 0; }
+
+  /* Once calls begin */
+  .calling .board .wrap { padding-top: 1rem; padding-bottom: 1.4rem; }
+  .asked { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+  .asked p { margin: 0; font-size: 1.15rem; font-weight: 500; }
+  #verdict { font-size: clamp(1.7rem, 3.6vw, 3rem); font-weight: 800; font-stretch: 112%; line-height: 1.08; letter-spacing: -.01em; margin: .7rem 0 0; max-width: 32ch; text-wrap: balance; }
+  #invite { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; margin-top: .9rem; }
+  #invite p { margin: 0; max-width: 52ch; }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: 0 0 2rem; }
+  th, td { text-align: left; vertical-align: top; padding: .8rem .9rem .9rem; font-weight: 400; }
+  thead td, th[scope=row] { width: 21%; padding-left: 0; }
+  tbody tr { border-top: 1px solid var(--rule); }
+  th[scope=row] { font-weight: 600; }
+  th[scope=row] small { display: block; font-weight: 400; font-size: .9rem; line-height: 1.35; margin-top: .15rem; }
+  thead th { padding-top: 0; }
+  .meter { background: var(--blue); color: #fff; padding: .7rem .9rem .75rem; margin: 0 -.9rem .7rem; display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
+  .meter b { font-size: 1.1rem; font-weight: 700; overflow-wrap: anywhere; }
+  .meter time { color: var(--yellow); font-size: 1.6rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .meter i { font-style: normal; flex-basis: 100%; font-size: .92rem; }
+  .qr { display: block; width: min(100%, 9rem); border: 0; }
+  .line { margin: 0; min-height: 2.9em; font-size: .98rem; }
+  .line b { font-weight: 600; }
+  .value { background: none; color: var(--ink); padding: 0; font-weight: 700; font-size: 1.3rem; line-height: 1.2; text-align: left; border-radius: 2px; }
+  .value:hover { background: none; color: var(--blue); }
+  .value svg { width: .72em; height: .72em; margin-left: .2em; fill: var(--blue); }
+  .value.playing { color: var(--red); } .value.playing svg { fill: var(--red); }
+  .quote { display: block; font-size: .95rem; margin-top: .2rem; }
+  .quiet { color: #4d5887; }
+  .new { animation: raised 4s ease-out; }
+  @keyframes raised { 0%, 45% { background: var(--yellow); box-shadow: -.9rem 0 0 var(--yellow); } }
+  tfoot tr { border-top: 4px solid var(--blue); }
+  tfoot td { font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
+  tfoot small { display: block; font-size: .95rem; font-weight: 400; }
+  .best { background: var(--yellow); color: var(--blue); }
+
+  details { border-top: 1px solid var(--rule); padding: 1rem 0 3rem; }
+  summary { cursor: pointer; font-weight: 600; }
+  .talks { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1.5rem 2rem; }
+  .talks h2 { font-size: 1.05rem; margin: 1rem 0 .4rem; }
+  .talks p { margin: 0 0 .45rem; }
+
+  /* A shop is on hold until this is answered */
+  #asks { position: sticky; bottom: 0; background: var(--red); color: #fff; }
+  #asks form { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; padding-top: .9rem; padding-bottom: .9rem; }
+  #asks label { flex: 1 1 18rem; margin: 0; font-size: 1.15rem; }
+  #asks input { flex: 2 1 14rem; width: auto; border-color: #fff; }
+  #asks button { background: #fff; color: var(--red); }
+  #asks .plain { background: none; color: #fff; }
+  #asks :focus-visible { outline-color: var(--yellow); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  @media (max-width: 52rem) {
+    .pitch { grid-template-columns: 1fr; align-items: start; margin-top: 2rem; }
+    h1 { font-size: min(8.4vw, 3.4rem); }
+    #sheet { padding: 0; }
+    .rules { padding: 0 1rem; }
+    table, thead, tbody, tfoot { display: block; }
+    tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    thead td { display: none; }
+    th[scope=row] { grid-column: 1 / -1; width: auto; padding: .7rem .6rem 0; }
+    td, thead th { padding: .35rem .6rem .8rem; }
+    thead th { padding-top: 0; }
+    .meter { margin: 0 -.6rem .5rem; padding: .55rem .6rem; min-height: 5.6rem; align-content: start; }
+    thead th + th .meter { border-left: 1px solid var(--yellow); }
+    .meter b { flex-basis: 100%; font-size: 1rem; line-height: 1.2; }
+    .meter time { font-size: 1.3rem; }
+    .value { font-size: 1.08rem; } .quote, .line, .meter i { font-size: .88rem; }
+    tfoot td { font-size: 1.15rem; } tfoot small { font-size: .85rem; }
+    details { padding-left: 1rem; padding-right: 1rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { .new { animation: none; } }
+</style>
+</head>
+<body>
+
+<header class="board">
+  <div class="wrap">
+    <p class="name">Dial Three</p>
+
+    <div class="pitch" id="start">
+      <h1><span>One question.</span> <span>Three shops.</span> <span>One clear answer.</span></h1>
+      <form id="request">
+        <div class="top"><label for="text">What do you need?</label><button type="button" class="plain" id="speak" hidden>Say it instead</button></div>
+        <textarea id="text" required minlength="4" maxlength="400" placeholder="1.5 ton AC service at home, today or tomorrow"></textarea>
+        <div class="examples">
+          <span>Try</span>
+          <button type="button" class="plain" data-example="Redmi Note 13 screen replacement, today if possible">Phone screen</button>
+          <button type="button" class="plain" data-example="1 kg eggless chocolate cake for Sunday, delivered">Birthday cake</button>
+          <button type="button" class="plain" data-example="1.5 ton split AC service at home, today or tomorrow">AC service</button>
+        </div>
+        <fieldset class="names">
+          <legend>Shops to call</legend>
+          <input aria-label="First shop" value="Shop 1" required maxlength="40">
+          <input aria-label="Second shop" value="Shop 2" required maxlength="40">
+          <input aria-label="Third shop" value="Shop 3" required maxlength="40">
+        </fieldset>
+        <button class="go">Call three shops</button>
+        <p class="problem" id="problem" role="alert"></p>
+      </form>
+    </div>
+
+    <div id="progress" hidden>
+      <div class="asked"><p id="asked"></p><button class="plain" id="again">New request</button></div>
+      <p id="verdict"></p>
+      <div id="invite">
+        <p>Scan a code with a phone to answer as that shop, or let AI shopkeepers pick up.</p>
+        <button id="practice">Let AI shopkeepers answer</button>
+      </div>
+      <p class="problem" id="trouble" role="alert"></p>
+    </div>
+  </div>
+</header>
+
+<main class="wrap" id="sheet">
+  <p class="rules" id="rules">An AI phones all three at the same time and speaks Hindi. If one shop mentions a charge you didn't know about, it asks the other two before they hang up. It says it's an AI, it never bargains or books, and recordings are deleted within an hour.</p>
+  <div id="results" hidden>
+    <table role="table">
+      <caption class="sr">What each shop said</caption>
+      <thead role="rowgroup"><tr role="row"><td></td></tr></thead>
+      <tbody role="rowgroup"></tbody>
+      <tfoot role="rowgroup"><tr role="row"><th scope="row" role="rowheader">Total</th></tr></tfoot>
+    </table>
+    <details><summary>Read the conversations</summary><div class="talks" id="talks"></div></details>
+  </div>
+</main>
+
+<section id="asks" aria-label="Questions from shops"></section>
+<p class="sr" id="news" aria-live="polite"></p>
+
+<script type="module">
+const $ = (id) => document.getElementById(id)
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children)
+  return node
+}
+const rupees = (n) => '₹' + n.toLocaleString('en-IN')
+const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+const list = (names) => new Intl.ListFormat('en-IN', { type: 'conjunction' }).format(names)
+const STATES = { ringing: 'Ringing', connecting: 'Connecting', talking: 'On the phone', done: 'Call ended', skipped: "Didn't answer", failed: "Couldn't connect" }
+
+async function send(path, options = {}) {
+  const response = await fetch(path, { method: 'POST', ...options })
+  if (response.ok) return response.status === 204 ? null : response.json()
+  const { detail } = await response.json().catch(() => ({}))
+  throw new Error(typeof detail === 'string' ? detail : 'That didn’t work. Check what you typed and try again.')
+}
+const json = (body) => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+const explain = (error) => (error instanceof TypeError ? 'Can’t reach Dial Three. Check your connection.' : error.message)
+
+/* ---- Making a request ---- */
+
+const go = document.querySelector('.go')
+$('request').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  $('problem').textContent = ''
+  go.disabled = true
+  go.textContent = 'Working out what to ask'
+  try {
+    const shops = [...document.querySelectorAll('.names input')].map((input) => input.value)
+    const { id } = await send('/api/requests', json({ text: $('text').value, shops }))
+    location.hash = id
+  } catch (error) {
+    $('problem').textContent = explain(error)
+  }
+  go.disabled = false
+  go.textContent = 'Call three shops'
+})
+for (const button of document.querySelectorAll('[data-example]'))
+  button.onclick = () => { $('text').value = button.dataset.example; $('text').focus() }
+
+$('speak').hidden = !(window.MediaRecorder && navigator.mediaDevices)
+let recorder
+$('speak').onclick = async () => {
+  if (recorder?.state === 'recording') return recorder.stop()
+  $('problem').textContent = ''
+  let mic
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch {
+    $('problem').textContent = 'The microphone is blocked. Allow it for this page in your browser, or type your request.'
+    return
+  }
+  const parts = []
+  recorder = new MediaRecorder(mic)
+  recorder.ondataavailable = (event) => parts.push(event.data)
+  recorder.onstop = async () => {
+    clearTimeout(limit)
+    mic.getTracks().forEach((track) => track.stop())
+    $('speak').textContent = 'Writing it down'
+    $('speak').disabled = true
+    try {
+      const type = recorder.mimeType.split(';')[0]
+      const { text } = await send('/api/voice-note', { headers: { 'Content-Type': type }, body: new Blob(parts) })
+      $('text').value = text
+    } catch (error) {
+      $('problem').textContent = explain(error)
+    }
+    $('speak').textContent = 'Say it instead'
+    $('speak').disabled = false
+  }
+  recorder.start()
+  const limit = setTimeout(() => recorder.state === 'recording' && recorder.stop(), 25000)
+  $('speak').textContent = 'Stop and use this'
+}
+
+/* ---- Following the calls ---- */
+
+let url, state, received, source, known
+window.addEventListener('hashchange', open)
+$('again').onclick = () => { location.hash = '' }
+$('practice').onclick = () => {
+  state.shops.forEach((shop, n) => { if (shop.state === 'ringing') act(`${url}/shops/${n}/practice`) })
+}
+const act = (path, options) => send(path, options).then(() => { $('trouble').textContent = '' }, (error) => { $('trouble').textContent = explain(error) })
+
+function open() {
+  source?.close()
+  const id = location.hash.slice(1)
+  for (const [name, shown] of [['start', !id], ['rules', !id], ['progress', id], ['results', id]]) $(name).hidden = !shown
+  document.querySelectorAll('[data-made]').forEach((node) => node.remove())
+  document.body.classList.toggle('calling', id)
+  $('trouble').textContent = $('verdict').textContent = $('asked').textContent = ''
+  $('invite').hidden = true
+  state = known = null
+  if (!id) return
+  url = `/api/requests/${encodeURIComponent(id)}`
+  source = new EventSource(`${url}/events`)
+  source.onmessage = (event) => {
+    state = JSON.parse(event.data)
+    received = Date.now()
+    draw()
+  }
+  source.onerror = () => {
+    if (source.readyState === EventSource.CLOSED)
+      $('trouble').textContent = 'This request has expired, and its recordings are deleted. Start a new one.'
+  }
+}
+
+/** Find or make a child by key, and refill it only when what it shows has changed. */
+function put(parent, key, tag, shows, fill) {
+  let node = [...parent.children].find((child) => child.dataset.made === key)
+  if (!node) {
+    node = el(tag)
+    node.dataset.made = key
+    parent.append(node)
+  }
+  const now = JSON.stringify(shows)
+  if (node.shows !== now) {
+    node.shows = now
+    node.replaceChildren(...fill(node))
+  }
+  return node
+}
+
+function draw() {
+  const { shops, questions } = state
+  $('asked').textContent = state.text
+  $('verdict').textContent = verdict()
+  $('invite').hidden = !shops.some((shop) => shop.state === 'ringing')
+
+  const head = document.querySelector('thead tr')
+  shops.forEach((shop, n) => {
+    const last = shop.talk.at(-1)
+    const th = put(head, `shop${n}`, 'th', [shop.state, shop.practice, last], () => {
+      const meter = el('div', { className: 'meter' }, el('b', { textContent: shop.name }), el('time'),
+        el('i', { textContent: STATES[shop.state] + (shop.practice ? ', AI shopkeeper' : '') }))
+      if (shop.state === 'ringing') return [meter, ...invitation(shop, n)]
+      const line = el('p', { className: 'line' })
+      if (last) line.append(el('b', { textContent: last.who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang: 'hi', textContent: last.text }))
+      return [meter, line]
+    })
+    th.scope = 'col'
+    th.setAttribute('role', 'columnheader')
+  })
+
+  const body = document.querySelector('tbody')
+  const news = []
+  const order = ['price', 'extra', 'info']
+  const rows = questions.toSorted((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
+  for (const [place, question] of rows.entries()) {
+    const raised = question.raised_by
+    const row = put(body, question.id, 'tr', question.id, () => [])
+    row.setAttribute('role', 'row')
+    if (body.children[place] !== row) body.insertBefore(row, body.children[place])
+    const asking = shops.filter((shop) => shop.name !== raised && shop.cells[question.id].state === 'asking').map((shop) => shop.name)
+    const note = raised && `${raised} brought this up${asking.length ? `. Also asking ${list(asking)}` : ''}.`
+    const label = put(row, 'label', 'th', note, () => [question.label, ...(raised ? [el('small', { textContent: note })] : [])])
+    label.scope = 'row'
+    label.setAttribute('role', 'rowheader')
+    shops.forEach((shop, n) => put(row, `cell${n}`, 'td', [shop.cells[question.id], shop.state], () => cell(question, shop, n)).setAttribute('role', 'cell'))
+    if (known && !known.has(question.id)) {
+      row.classList.add('new')
+      news.push(`${raised} mentioned ${question.label}. ${asking.length ? `Asking ${list(asking)} too.` : ''}`)
+    }
+  }
+  known = new Set(questions.map((question) => question.id))
+
+  const foot = document.querySelector('tfoot tr')
+  shops.forEach((shop, n) => {
+    const best = shop.name === state.cheapest
+    const td = put(foot, `total${n}`, 'td', [shop.total, shop.complete, shop.live, best], () => total(shop))
+    td.classList.toggle('best', best)
+    td.setAttribute('role', 'cell')
+  })
+
+  shops.forEach((shop, n) => {
+    const form = $('asks').querySelector(`[data-made=ask${n}]`)
+    if (!shop.asks) return form?.remove()
+    if (form) return
+    news.push(`${shop.name} asks: ${shop.asks}`)
+    put($('asks'), `ask${n}`, 'form', shop.asks, (node) => askForm(node, shop, n))
+  })
+
+  shops.forEach((shop, n) => put($('talks'), `talk${n}`, 'section', shop.talk, () => [
+    el('h2', { textContent: shop.name }),
+    ...shop.talk.map((line) => el('p', {}, el('b', { textContent: line.who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang: 'hi', textContent: line.text }))),
+  ]))
+  if (shops.every((shop) => !shop.live)) news.push(verdict())
+  if (news.length) $('news').textContent = news.join(' ')
+  tick()
+}
+
+function verdict() {
+  const { shops, cheapest, could_be_cheaper: unsure } = state
+  const best = shops.find((shop) => shop.name === cheapest)
+  const talking = shops.filter((shop) => shop.live && shop.state !== 'ringing')
+  if (shops.some((shop) => shop.live)) {
+    if (best) return `${cheapest} is cheapest so far, at ${rupees(best.total)}.`
+    if (talking.length) return talking.length === 3 ? 'Talking to all three shops.' : `Talking to ${list(talking.map((shop) => shop.name))}.`
+    return shops.every((shop) => shop.state === 'ringing') ? 'Three lines are ringing.' : 'Waiting for someone to answer.'
+  }
+  if (!best) return 'No shop gave a full price.'
+  if (unsure.length) return `${cheapest} has the lowest full price, ${rupees(best.total)}. ${list(unsure)} may cost less, but didn’t give every charge.`
+  if (shops.filter((shop) => shop.complete).length === 1) return `Only ${cheapest} gave a full price: ${rupees(best.total)}.`
+  return `${cheapest} is cheapest at ${rupees(best.total)}, everything included.`
+}
+
+function cell(question, shop, n) {
+  const { state: answer, value, amount, percent, quote, turn } = shop.cells[question.id]
+  if (answer === 'asking') {
+    const waiting = question.raised_by ? 'Asking next' : 'Not yet'
+    return [el('span', { className: 'quiet', textContent: shop.state === 'talking' ? waiting : '' })]
+  }
+  if (answer === 'not_asked') return [el('span', { className: 'quiet', textContent: 'Not asked' })]
+  let words = value
+  if (answer === 'wont_say') words = 'Wouldn’t say'
+  else if (question.kind !== 'info' && amount) words = rupees(amount)
+  else if (question.kind === 'extra') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Extra, asking how much'
+  const button = el('button', { className: 'value', textContent: words + '\u00a0', title: 'Hear them say it' })
+  button.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 0l9 5-9 5z"/></svg>')
+  button.onclick = () => play(button, `${url}/shops/${n}/clips/${turn}`)
+  return [button, el('span', { className: 'quote', lang: 'hi', textContent: `“${quote}”` })]
+}
+
+function total(shop) {
+  if (shop.total === null) return [el('span', { className: 'quiet', textContent: shop.live ? '' : 'No price' })]
+  const note = shop.live ? 'So far' : shop.complete ? 'Everything included' : 'Plus charges they didn’t give'
+  return [rupees(shop.total), el('small', { textContent: note })]
+}
+
+function invitation(shop, n) {
+  const link = `${state.public_url || location.origin}/s/${shop.link}`
+  const copy = el('button', { className: 'plain', textContent: 'Copy call link' })
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(link).then(() => { copy.textContent = 'Copied' }, () => prompt('Copy this link', link))
+  }
+  const skip = el('button', { className: 'plain', textContent: 'Skip this shop' })
+  skip.onclick = () => act(`${url}/shops/${n}/skip`)
+  const local = !state.public_url && ['localhost', '127.0.0.1'].includes(location.hostname)
+  return [
+    local ? el('p', { className: 'line', textContent: 'This link opens only on this computer. To use phones, set PUBLIC_URL.' })
+      : el('img', { className: 'qr', src: `${url}/shops/${n}/qr`, alt: `Code to answer as ${shop.name}` }),
+    el('div', {}, copy), el('div', {}, skip),
+  ]
+}
+
+function askForm(form, shop, n) {
+  form.className = 'wrap'
+  const input = el('input', { id: `answer${n}`, required: true, maxLength: 200, autocomplete: 'off' })
+  const tell = (answer) => act(`${url}/shops/${n}/tell`, json({ answer }))
+  form.onsubmit = (event) => { event.preventDefault(); tell(input.value) }
+  const unsure = el('button', { type: 'button', className: 'plain', textContent: 'I’m not sure' })
+  unsure.onclick = () => tell('The customer isn’t sure.')
+  return [el('label', { htmlFor: input.id, textContent: `${shop.name} asks: ${shop.asks}` }), input, el('button', { textContent: 'Tell them' }), unsure]
+}
+
+let sound
+async function play(button, clip) {
+  sound?.pause()
+  document.querySelector('.playing')?.classList.remove('playing')
+  const response = await fetch(clip)
+  if (!response.ok) { $('trouble').textContent = 'There is no recording for this answer.'; return }
+  sound = new Audio(URL.createObjectURL(await response.blob()))
+  button.classList.add('playing')
+  sound.onended = sound.onpause = () => { button.classList.remove('playing'); URL.revokeObjectURL(sound.src) }
+  sound.play()
+}
+
+function tick() {
+  if (!state) return
+  state.shops.forEach((shop, n) => {
+    const time = document.querySelector(`[data-made=shop${n}] time`)
+    const extra = shop.state === 'talking' ? Math.floor((Date.now() - received) / 1000) : 0
+    time.textContent = ['talking', 'done'].includes(shop.state) ? clock(shop.seconds + extra) : ''
+  })
+}
+setInterval(tick, 1000)
+open()
+</script>
+</body>
+</html>
