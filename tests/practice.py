@@ -1,0 +1,139 @@
+"""End-to-end test: real speech, real models, AI shopkeepers. Spends Sarvam credits.
+
+    python -m tests.practice          all five sessions (ten calls)
+    python -m tests.practice 1        just the first
+
+In every session shop A brings up an extra charge by itself. Shop B only mentions it if asked,
+so B's column fills in only if the question crossed from one live call to the other.
+"""
+
+import asyncio
+import json
+import statistics
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+from loguru import logger
+from pipecat.workers.runner import WorkerRunner
+
+from app.board import Board, Question, amounts
+from app.call import Call, PracticeShop
+
+VOICES = {"A": "mani_hi_conversational", "B": "tarun_hi_conversational"}
+
+
+@dataclass
+class Session:
+    request: str
+    details: list[str]
+    ask: str
+    extra: str
+    prices: dict[str, int]
+    extras: dict[str, int]
+    facts: dict[str, str]
+
+
+def session(request, details, ask, extra, a, b, when_a, when_b) -> Session:
+    def included(cost):
+        return f"{extra} is {cost} rupees extra" if cost else f"{extra} is included, no extra charge"
+
+    return Session(
+        request, details, ask, extra, {"A": a[0], "B": b[0]}, {"A": a[1], "B": b[1]},
+        {
+            "A": f"- Price: {a[0]} rupees.\n- {included(a[1])}. Mention that it is separate when you tell the price, "
+                 f"but say how much only if asked.\n- Can be done: {when_a}.",
+            "B": f"- Price: {b[0]} rupees.\n- {included(b[1])}. Never bring this up yourself, only if asked.\n"
+                 f"- Can be done: {when_b}.",
+        },
+    )  # fmt: skip
+
+
+SESSIONS = [
+    session("1.5 टन AC की सर्विस करवानी है।", ["1.5 ton split AC", "at home"], "सर्विस का कितना लगेगा?",
+            "Gas refill", (600, 2500), (750, 2200), "tomorrow", "today evening"),
+    session("Redmi Note 13 की स्क्रीन बदलवानी है।", ["Redmi Note 13", "screen is cracked"], "स्क्रीन बदलने का कितना लगेगा?",
+            "Fitting", (3200, 300), (3600, 0), "in two hours", "tomorrow"),
+    session("एक किलो एगलेस चॉकलेट केक चाहिए।", ["1 kg eggless chocolate cake"], "केक कितने का है?",
+            "Home delivery", (650, 80), (700, 0), "tomorrow", "today"),
+    session("Activa की सर्विस करवानी है।", ["Honda Activa 6G scooter"], "सर्विस का कितना लगेगा?",
+            "Engine oil", (900, 450), (1400, 0), "tomorrow", "day after tomorrow"),
+    session("घर के RO की सर्विस करवानी है।", ["home RO water purifier"], "सर्विस का कितना लगेगा?",
+            "Filter change", (500, 700), (450, 850), "today", "tomorrow"),
+]  # fmt: skip
+
+
+async def play(number: int, plan: Session) -> dict:
+    board = Board(
+        plan.request, plan.details,
+        [Question("price", "Price", plan.ask, "price"), Question("when", "When", "कब तक हो जाएगा?")],
+        list(VOICES),
+    )  # fmt: skip
+    runner = WorkerRunner(handle_sigint=False)
+    calls = []
+    for shop, voice in VOICES.items():
+        room = f"practice-{uuid.uuid4().hex[:10]}"
+        calls.append(Call(board, shop, room))
+        await calls[-1].start(runner)
+        await PracticeShop(room, plan.facts[shop], voice).start(runner)
+    started = time.monotonic()
+    try:
+        await asyncio.wait_for(runner.run(), timeout=240)
+    except TimeoutError:
+        logger.error(f"session {number} did not finish in 240 seconds")
+
+    raised = [q for q in board.questions.values() if q.raised_by]
+    result = {"session": number, "seconds": round(time.monotonic() - started), "board": board.snapshot(), "calls": []}
+    for call in calls:
+        shop = board.shops[call.shop]
+        price = shop.answers.get("price")
+        extras = [a.amount for q in raised if q.kind == "extra" and (a := shop.answers.get(q.id))]
+        truth = {plan.prices[call.shop], plan.extras[call.shop], 0}
+        stored = {a.amount for a in shop.answers.values() if a.amount is not None}
+        spoken = {n for line in call.said for n in amounts(line) if n >= 50}
+        heard = {n for line in shop.heard for n in amounts(line)}
+        result["calls"].append({
+            "shop": call.shop,
+            "price_right": bool(price) and price.amount == plan.prices[call.shop],
+            "extra_right": plan.extras[call.shop] in extras,
+            "invented": sorted((stored - truth) | (spoken - heard)),
+            "crossed": any(q.raised_by != call.shop and q.id in shop.answers for q in raised),
+            "delays": [round(d, 2) for d in call.delays],
+            "caller": call.said,
+            "shopkeeper": shop.heard,
+        })  # fmt: skip
+    return result
+
+
+async def main() -> None:
+    load_dotenv()
+    logger.remove()
+    logger.add(sys.stderr, level="INFO", format="{time:HH:mm:ss} {message}",
+               filter=lambda r: r["name"].startswith(("app", "tests", "__main__")) or r["level"].no >= 30)  # fmt: skip
+    chosen = [int(n) for n in sys.argv[1:]] or range(1, len(SESSIONS) + 1)
+    results = []
+    for number in chosen:
+        logger.info(f"=== session {number}: {SESSIONS[number - 1].request}")
+        results.append(await play(number, SESSIONS[number - 1]))
+
+    calls = [c for r in results for c in r["calls"]]
+    delays = [d for c in calls for d in c["delays"]]
+    crossed = sum(any(c["crossed"] for c in r["calls"]) for r in results)
+    right = sum(c["price_right"] and c["extra_right"] for c in calls)
+    invented = [n for c in calls for n in c["invented"]]
+    print(f"\nPrice and extra both right   {right} of {len(calls)}      pass: 8 of 10")
+    print(f"Question crossed calls       {crossed} of {len(results)}       pass: 4 of 5")
+    print(f"Middle reply delay           {statistics.median(delays):.2f} s     pass: 2.5 s or less" if delays else "No delays")
+    print(f"Invented prices              {len(invented)} {invented or ''}        pass: 0")
+
+    report = Path("reports") / f"practice-{time.strftime('%d-%H%M%S')}.json"
+    report.parent.mkdir(exist_ok=True)
+    report.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf8")
+    print(f"Full transcripts: {report}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
