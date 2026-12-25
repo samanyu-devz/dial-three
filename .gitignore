@@ -1,7 +1,17 @@
+# Secrets
 .env
+.env.*
+!.env.example
+
+# Recordings and call transcripts
+clips/
+reports/
+*.wav
+
+# Tools
 .venv/
 __pycache__/
 .pytest_cache/
-clips/
-reports/
+.ruff_cache/
 .gstack/
+.claude/settings.local.json

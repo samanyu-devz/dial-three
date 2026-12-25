@@ -1,0 +1,9 @@
+line-length = 120
+
+[lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B905"]  # zip() of unequal lengths is intended where strict isn't given
+
+[lint.per-file-ignores]
+"app/prompts.py" = ["E501"]  # prompt lines are kept whole
+"tests/scripted.py" = ["B023"]  # the lambda is used before the loop moves on
