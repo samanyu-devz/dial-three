@@ -11,44 +11,74 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wdth,wght@75..125,400..800&display=swap">
 <style>
-  :root { --yellow: #ffcf24; --blue: #17308c; --ink: #0e1a4a; --red: #b92318; }
+  :root { --yellow: #ffcf24; --blue: #17308c; --deep: #0f2168; --ink: #0e1a4a; --pale: #c9d3fb; --red: #b92318; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; min-height: 100dvh; display: grid; background: var(--yellow); color: var(--blue); font: 400 1.125rem/1.45 "Anek Devanagari", system-ui, sans-serif; }
-  main { width: 100%; max-width: 30rem; margin: 0 auto; padding: 2rem 1.5rem; display: flex; flex-direction: column; gap: 1.25rem; }
+  body { --page: var(--yellow); margin: 0; min-height: 100dvh; display: grid; background: var(--page); color: var(--ink); font: 400 1.0625rem/1.4 "Anek Devanagari", system-ui, sans-serif; }
+  main { width: 100%; max-width: 27rem; margin: 0 auto; padding: 2.2rem 1.25rem 0; display: flex; flex-direction: column; gap: 1rem; }
   p { margin: 0; }
-  h1 { margin: 0; font-size: clamp(2.3rem, 11vw, 3.2rem); font-weight: 800; font-stretch: 118%; line-height: 1.02; letter-spacing: -.01em; }
-  time { font-size: clamp(5rem, 28vw, 8rem); font-weight: 800; font-stretch: 112%; line-height: 1; font-variant-numeric: tabular-nums; }
-  .need { font-size: 1.35rem; font-weight: 600; line-height: 1.3; }
-  .tip { border-top: 3px solid currentColor; padding-top: 1rem; }
-  .actions { display: grid; gap: .75rem; margin-top: auto; }
-  button { font: inherit; font-size: 1.35rem; font-weight: 700; padding: 1.15rem 1rem .85rem; border: 3px solid var(--blue); border-radius: 4px; background: var(--blue); color: #fff; cursor: pointer; }
-  button:disabled { opacity: .6; }
-  .second { background: none; color: inherit; border-color: currentColor; }
-  :focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
-  #problem { background: #fff; color: var(--red); font-weight: 600; padding: .6rem .8rem; border-radius: 4px; }
-  #problem:empty { display: none; }
-  .talking { background: var(--blue); color: #fff; }
-  .talking time { color: var(--yellow); }
-  .talking .end { background: #fff; color: var(--red); border-color: #fff; }
+  h1 { margin: 0; color: var(--blue); font-size: clamp(1.9rem, 9vw, 2.5rem); font-weight: 800; font-stretch: 118%; line-height: 1.05; letter-spacing: -.015em; text-wrap: balance; }
+  svg { fill: currentColor; }
+  .phone { width: 6rem; color: var(--blue); }
+  .ringing .phone { animation: ring 1.5s ease-in-out infinite; }
+
+  /* The request, painted like the board on the customer's page */
+  .need { position: relative; background: var(--blue); color: #fff; border-radius: 12px; padding: 1.35rem 1.4rem 1rem; font-size: 1.45rem; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+  .need::after { content: ""; position: absolute; inset: 6px; border: 2px solid var(--yellow); border-radius: 7px; }
+  .need:empty, #about:empty, #problem:empty { display: none; }
+  #problem { background: #fff; color: var(--red); font-weight: 600; padding: .7rem .9rem .5rem; border-radius: 6px; }
+
+  .actions { position: sticky; bottom: 0; margin-top: auto; display: flex; justify-content: space-around; padding: .8rem 0 calc(1.1rem + env(safe-area-inset-bottom)); background: var(--page); }
+  button { font: inherit; font-size: 1.15rem; font-weight: 700; line-height: 1.2; min-width: 7.5rem; display: grid; justify-items: center; gap: .55rem; padding: .3rem; border: 0; border-radius: 10px; background: none; color: inherit; cursor: pointer; }
+  button:disabled { opacity: .65; cursor: progress; }
+  button svg { width: 4.75rem; height: 4.75rem; padding: .95rem; border-radius: 50%; background: var(--red); color: #fff; }
+  #answer svg { background: var(--blue); color: var(--yellow); transform: rotate(-28deg); }
+  #mute svg { background: var(--deep); padding: 1.3rem; }
+  #mute[aria-pressed=true] svg { background: #fff; color: var(--blue); }
+  #end svg { background: #fff; color: var(--red); }
+  :focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
+
+  .talking { --page: var(--blue); color: #fff; }
+  .talking h1 { color: #fff; font-size: 1.5rem; }
+  .talking .phone { display: none; }
+  .talking .need { background: var(--deep); font-size: 1.25rem; }
   .talking :focus-visible { outline-color: var(--yellow); }
+  time { color: var(--yellow); font-size: clamp(5rem, 27vw, 7.25rem); font-weight: 800; font-stretch: 112%; line-height: .9; margin-bottom: -.5rem; font-variant-numeric: tabular-nums; }
+
+  /* The cord runs towards whoever is listening */
+  #line { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: .1rem .7rem; font-weight: 700; color: var(--pale); }
+  #line p { grid-column: 1 / -1; font-weight: 400; color: #fff; }
+  #line i { height: 20px; background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 20'><path d='M0 15C6 15 10.5 11 9.3 6.500 8.200 2.500 3.200 2.500 2.600 6.500 2 11 5.500 15 11 15' fill='none' stroke='%23ffcf24' stroke-width='2.300'/></svg>") repeat-x 0 0 / 11px 20px; }
+  #line[data-speaking=ai] b:first-child, #line[data-speaking=you] b:last-of-type { color: var(--yellow); }
+  #line[data-speaking=ai] i { animation: pull .7s linear infinite; }
+  #line[data-speaking=you] i { animation: pull .7s linear infinite reverse; }
+
+  @keyframes ring { 0%, 45%, 100% { transform: none; } 5%, 15%, 25%, 35% { transform: rotate(-10deg); } 10%, 20%, 30%, 40% { transform: rotate(10deg); } }
+  @keyframes pull { to { background-position-x: 11px; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
 </head>
 <body>
+<svg hidden>
+  <symbol id="receiver" viewBox="0 0 48 24"><path d="M6 23c-3 0-5-2-5-5v-3C1 6 11 1 24 1s23 5 23 14v3c0 3-2 5-5 5h-4c-3 0-5-2-5-4.500V15c0-1.500-4-2.500-9-2.500S15 13.500 15 15v3.500C15 21 13 23 10 23z"/></symbol>
+  <symbol id="mic" viewBox="0 0 16 20"><path d="M8 0a3.500 3.500 0 0 0-3.500 3.500v6a3.500 3.500 0 0 0 7 0v-6A3.500 3.500 0 0 0 8 0zM1 8.500a1 1 0 0 1 2 0 5 5 0 0 0 10 0 1 1 0 0 1 2 0 7 7 0 0 1-6 6.900V18h3v2H4v-2h3v-2.600a7 7 0 0 1-6-6.900z"/></symbol>
+</svg>
 <main>
+  <svg class="phone" viewBox="0 0 48 24" aria-hidden="true"><use href="#receiver"/></svg>
   <h1 id="title"></h1>
   <time id="time" hidden>0:00</time>
+  <div id="line" aria-hidden="true" hidden><b>AI</b><i></i><b>You</b><p id="speaking">Connected. The AI will speak first.</p></div>
   <p class="need" id="need"></p>
   <p id="about" role="status"></p>
-  <p class="tip" id="tip" hidden></p>
+  <p id="tip" hidden><b>Just trying this out?</b> Give a price, then say that this costs extra: <span id="extra"></span>.</p>
   <p id="problem" role="alert"></p>
   <div class="actions" id="ringing" hidden>
-    <button id="answer">Answer</button>
-    <button class="second" id="decline">Decline</button>
+    <button id="decline"><svg aria-hidden="true"><use href="#receiver"/></svg><span>Decline</span></button>
+    <button id="answer"><svg aria-hidden="true"><use href="#receiver"/></svg><span>Answer</span></button>
   </div>
   <div class="actions" id="incall" hidden>
-    <button class="second" id="mute" aria-pressed="false">Mute</button>
-    <button class="end" id="end">End call</button>
+    <button id="mute" aria-pressed="false"><svg aria-hidden="true"><use href="#mic"/></svg><span>Mute</span></button>
+    <button id="end"><svg aria-hidden="true"><use href="#receiver"/></svg><span>End call</span></button>
   </div>
 </main>
 
@@ -56,15 +86,15 @@
 <script type="module">
 const $ = (id) => document.getElementById(id)
 const api = `/api/shops/${location.pathname.split('/').pop()}`
-let room, started, ended
+let room, started, ended, awake, muted = false
 
 function show(title, about, { call = false, ring = false } = {}) {
   $('title').textContent = title
   $('about').textContent = about
   $('ringing').hidden = !ring
-  $('incall').hidden = $('time').hidden = !call
+  $('incall').hidden = $('time').hidden = $('line').hidden = !call
   if (!call && !ring) $('tip').hidden = true
-  document.body.classList.toggle('talking', call)
+  document.body.className = call ? 'talking' : ring ? 'ringing' : ''
 }
 
 const response = await fetch(api).catch(() => null)
@@ -74,7 +104,7 @@ else if (!call) show('This call link has expired', 'Ask for a new link.')
 else if (call.state !== 'ringing') show('This call is over', 'It has already been answered or declined.')
 else {
   $('need').textContent = `“${call.text}”`
-  $('tip').textContent = `Just trying this out? Give a price, then say that this costs extra: ${call.extra}.`
+  $('extra').textContent = call.extra
   $('tip').hidden = false
   show('A customer wants to know', 'An AI will ask you a few questions in Hindi. The call is recorded, and the recording is deleted within an hour.', { ring: true })
 }
@@ -84,18 +114,20 @@ $('decline').onclick = async () => {
   show('Call declined', 'You can close this page.')
 }
 
+const answering = (yes) => {
+  $('answer').disabled = $('decline').disabled = yes
+  $('answer').lastElementChild.textContent = yes ? 'Connecting' : 'Answer'
+}
 $('answer').onclick = async () => {
   $('problem').textContent = ''
-  $('answer').disabled = $('decline').disabled = true
-  $('answer').textContent = 'Connecting'
+  answering(true)
   try {
     // Ask for the microphone first: once the call is answered, this link can't be used again.
     const mic = await navigator.mediaDevices.getUserMedia({ audio: true })
     mic.getTracks().forEach((track) => track.stop())
   } catch {
     $('problem').textContent = 'The microphone is blocked. Allow it for this page in your browser, then answer again.'
-    $('answer').disabled = $('decline').disabled = false
-    $('answer').textContent = 'Answer'
+    answering(false)
     return
   }
   try {
@@ -117,28 +149,33 @@ async function join({ url, token }) {
   room.on(RoomEvent.TrackSubscribed, (track) => {
     if (track.kind === Track.Kind.Audio) document.body.append(track.attach())
   })
-  room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
-    if (speakers.length) $('about').textContent = speakers[0].isLocal ? 'Listening to you' : 'The AI is speaking'
-  })
+  room.on(RoomEvent.ActiveSpeakersChanged, ([speaker]) => speaking(speaker && (speaker.isLocal ? 'you' : 'ai')))
   room.on(RoomEvent.Disconnected, over)
   await room.connect(url, token)
   await room.localParticipant.setMicrophoneEnabled(true)
   started = Date.now()
-  show('On the call', 'Connected. The AI will speak first.', { call: true })
+  show('On the call', '', { call: true })
+  awake = await navigator.wakeLock?.request('screen').catch(() => null) // a phone that locks itself cuts the call off
+}
+
+function speaking(who = '') {
+  $('line').dataset.speaking = who
+  $('speaking').textContent = who === 'ai' ? 'The AI is speaking' : muted ? 'You’re muted. The AI can’t hear you.' : 'Listening to you'
 }
 
 function over() {
   if (ended || !started) return
   ended = true
+  awake?.release()
   $('need').textContent = ''
   show('Call ended', 'Thank you. You can close this page.')
 }
 $('end').onclick = () => { room.disconnect(); over() }
 $('mute').onclick = async () => {
-  const muted = $('mute').getAttribute('aria-pressed') !== 'true'
-  await room.localParticipant.setMicrophoneEnabled(!muted)
+  await room.localParticipant.setMicrophoneEnabled(muted)
+  muted = !muted
   $('mute').setAttribute('aria-pressed', muted)
-  $('mute').textContent = muted ? 'Unmute' : 'Mute'
+  speaking()
 }
 setInterval(() => {
   if (!started || ended) return

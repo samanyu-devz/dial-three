@@ -68,6 +68,8 @@ They run in parallel, so the talker is always one reply behind the board. Code t
 
 Plain HTML with inline CSS and JavaScript, no build step. Every server event carries the whole state, and `put()` in `index.html` redraws only the parts whose data changed, so rows keep their animation and inputs keep their focus. Set text through `textContent`: shop speech and model output are untrusted.
 
+A row is yellow while a charge one shop raised is still open in another call, and the red cord runs from that shop to each one still to be asked (`stillToAsk`). The headline follows the same rule. The example on the start page goes through the same `draw()` with made-up states and no `url`, which is why its answers have no play button.
+
 The `web` folder must also work as plain files with no server: `/#recording` plays `web/recording/`, which mirrors the clip URLs of the real API. That folder is ignored by git. Only ever record AI shopkeepers, and never publish a recording made with `tests.stand_in`.
 
 ## Outside services
