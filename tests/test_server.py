@@ -16,7 +16,7 @@ def client(monkeypatch):
         monkeypatch.setenv(name, value)
     scripted.install(monkeypatch.setattr)
     monkeypatch.setattr(scripted.ScriptedCall, "pause", 0.02)
-    monkeypatch.setattr(server, "requests_allowed", server.Allowance(3))
+    monkeypatch.setattr(server, "requests_allowed", server.Allowance(12))
     with TestClient(server.app) as client:
         yield client
     assert not server.sessions
@@ -59,9 +59,9 @@ def test_three_calls_fill_one_table(client):
     assert done["cheapest"] == NAMES[1]
 
     turn = first["cells"]["price"]["turn"]
-    clip = client.get(f"{url}/shops/0/clips/{turn}")
+    clip = client.get(f"{url}/shops/0/clips/{turn}.wav")
     assert clip.headers["content-type"] == "audio/wav" and clip.content[:4] == b"RIFF"
-    assert client.get(f"{url}/shops/0/clips/99").status_code == 404
+    assert client.get(f"{url}/shops/0/clips/99.wav").status_code == 404
 
 
 def test_a_shop_link_answers_only_its_own_call_once(client):
@@ -85,16 +85,17 @@ def test_a_shop_can_decline_or_be_skipped(client):
 
 
 def test_bad_requests_are_turned_away(client, monkeypatch):
-    def send(**change):
+    def send(visitor="1.2.3.4", **change):
         body = {"text": "1.5 ton AC service", "shops": NAMES} | change
-        return client.post("/api/requests", json=body).status_code
+        return client.post("/api/requests", json=body, headers={"x-real-ip": visitor}).status_code
 
     assert send(text="AC") == 422 and send(text="x" * 401) == 422
     assert send(shops=NAMES[:2]) == 422 and send(shops=["Same", "Same", "Other"]) == 422
     assert client.post("/api/voice-note", content=b"x", headers={"content-type": "text/html"}).status_code == 415
     big = b"x" * (server.MAX_AUDIO_BYTES + 1)
     assert client.post("/api/voice-note", content=big, headers={"content-type": "audio/webm"}).status_code == 413
-    assert [send() for _ in range(4)] == [201, 201, 201, 429]
+    assert [send() for _ in range(4)] == [201, 201, 201, 429], "a quarter of the day's limit each"
+    assert [send(f"5.6.7.{n}") for n in range(10)] == [201] * 9 + [429]
 
 
 def test_calls_stop_and_everything_goes_when_a_request_expires(client, monkeypatch):
@@ -104,7 +105,7 @@ def test_calls_stop_and_everything_goes_when_a_request_expires(client, monkeypat
     client.portal.call(session.close)
     assert session.seats[0].call.ended
     assert client.get(f"{url}/events").status_code == 404
-    assert client.get(f"{url}/shops/0/clips/0").status_code == 404
+    assert client.get(f"{url}/shops/0/clips/0.wav").status_code == 404
 
 
 def test_no_more_calls_than_the_limit(client, monkeypatch):

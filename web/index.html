@@ -22,6 +22,7 @@
   :focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
   .plain { background: none; color: var(--blue); padding: .3rem 0; text-decoration: underline; text-underline-offset: .2em; font-weight: 500; }
   .plain:hover { background: none; color: var(--ink); }
+  a.plain { display: inline-block; margin-top: .6rem; }
   .wrap { max-width: 76rem; margin: 0 auto; padding: 0 clamp(1rem, 4vw, 3rem); }
 
   /* The painted board */
@@ -50,6 +51,7 @@
   #verdict { font-size: clamp(1.7rem, 3.6vw, 3rem); font-weight: 800; font-stretch: 112%; line-height: 1.08; letter-spacing: -.01em; margin: .7rem 0 0; max-width: 32ch; text-wrap: balance; }
   #invite { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; margin-top: .9rem; }
   #invite p { margin: 0; max-width: 52ch; }
+  #recorded { margin: .7rem 0 0; font-weight: 500; }
 
   table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: 0 0 2rem; }
   th, td { text-align: left; vertical-align: top; padding: .8rem .9rem .9rem; font-weight: 400; }
@@ -141,12 +143,14 @@
         </fieldset>
         <button class="go">Call three shops</button>
         <p class="problem" id="problem" role="alert"></p>
+        <a class="plain" id="watch" href="#recording" hidden>Watch a recorded session</a>
       </form>
     </div>
 
     <div id="progress" hidden>
       <div class="asked"><p id="asked"></p><button class="plain" id="again">New request</button></div>
       <p id="verdict"></p>
+      <p id="recorded" hidden></p>
       <div id="invite">
         <p>Scan a code with a phone to answer as that shop, or let AI shopkeepers pick up.</p>
         <button id="practice">Let AI shopkeepers answer</button>
@@ -188,7 +192,8 @@ async function send(path, options = {}) {
   const response = await fetch(path, { method: 'POST', ...options })
   if (response.ok) return response.status === 204 ? null : response.json()
   const { detail } = await response.json().catch(() => ({}))
-  throw new Error(typeof detail === 'string' ? detail : 'That didn’t work. Check what you typed and try again.')
+  if (typeof detail === 'string') throw new Error(detail)
+  throw new Error(response.status === 422 ? 'That didn’t work. Check what you typed and try again.' : 'Live calls aren’t available right now.')
 }
 const json = (body) => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 const explain = (error) => (error instanceof TypeError ? 'Can’t reach Dial Three. Check your connection.' : error.message)
@@ -251,7 +256,7 @@ $('speak').onclick = async () => {
 
 /* ---- Following the calls ---- */
 
-let url, state, received, source, known
+let url, state, received, source, known, timers = []
 window.addEventListener('hashchange', open)
 $('again').onclick = () => { location.hash = '' }
 $('practice').onclick = () => {
@@ -261,26 +266,44 @@ const act = (path, options) => send(path, options).then(() => { $('trouble').tex
 
 function open() {
   source?.close()
+  timers.forEach(clearTimeout)
   const id = location.hash.slice(1)
   for (const [name, shown] of [['start', !id], ['rules', !id], ['progress', id], ['results', id]]) $(name).hidden = !shown
   document.querySelectorAll('[data-made]').forEach((node) => node.remove())
   document.body.classList.toggle('calling', id)
   $('trouble').textContent = $('verdict').textContent = $('asked').textContent = ''
-  $('invite').hidden = true
+  $('invite').hidden = $('recorded').hidden = true
   state = known = null
   if (!id) return
+  if (id === 'recording') return replay()
   url = `/api/requests/${encodeURIComponent(id)}`
   source = new EventSource(`${url}/events`)
-  source.onmessage = (event) => {
-    state = JSON.parse(event.data)
-    received = Date.now()
-    draw()
-  }
+  source.onmessage = (event) => show(JSON.parse(event.data))
   source.onerror = () => {
     if (source.readyState === EventSource.CLOSED)
       $('trouble').textContent = 'This request has expired, and its recordings are deleted. Start a new one.'
   }
 }
+
+function show(next) {
+  state = next
+  received = Date.now()
+  draw()
+}
+
+/** Plays a session saved by tests/record.py, at the speed it happened. */
+async function replay() {
+  url = 'recording'
+  const response = await fetch(`${url}/events.json`).catch(() => null)
+  if (location.hash !== '#recording') return
+  if (!response?.ok) { $('trouble').textContent = 'There is no recorded session here.'; return }
+  const { made, states } = await response.json()
+  const day = new Date(made).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+  $('recorded').textContent = `This is a recording from ${day}, with AI shopkeepers. No one is being called now.`
+  $('recorded').hidden = false
+  timers = states.map(([at, next]) => setTimeout(show, at, next))
+}
+fetch('recording/events.json', { method: 'HEAD' }).then((response) => { $('watch').hidden = !response.ok }, () => {})
 
 /** Find or make a child by key, and refill it only when what it shows has changed. */
 function put(parent, key, tag, shows, fill) {
@@ -313,6 +336,7 @@ function draw() {
       if (shop.state === 'ringing') return [meter, ...invitation(shop, n)]
       const line = el('p', { className: 'line' })
       if (last) line.append(el('b', { textContent: last.who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang: 'hi', textContent: last.text }))
+      else if (shop.state === 'talking') line.textContent = 'Our AI is saying who it is and what you need.'
       return [meter, line]
     })
     th.scope = 'col'
@@ -394,7 +418,7 @@ function cell(question, shop, n) {
   else if (question.kind === 'extra') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Extra, asking how much'
   const button = el('button', { className: 'value', textContent: words + '\u00a0', title: 'Hear them say it' })
   button.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 0l9 5-9 5z"/></svg>')
-  button.onclick = () => play(button, `${url}/shops/${n}/clips/${turn}`)
+  button.onclick = () => play(button, `${url}/shops/${n}/clips/${turn}.wav`)
   return [button, el('span', { className: 'quote', lang: 'hi', textContent: `“${quote}”` })]
 }
 

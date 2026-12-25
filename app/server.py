@@ -1,6 +1,6 @@
 """The web server: the customer's page, the shopkeepers' call page, and live updates between them.
 
-Everything is held in memory and thrown away an hour after a request is made.
+Everything about a request is held in memory and thrown away an hour after it is made.
 """
 
 import asyncio
@@ -20,6 +20,7 @@ import segno
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pipecat.workers.runner import WorkerRunner
 from pydantic import BaseModel, Field, StringConstraints
@@ -37,27 +38,31 @@ logger.add(sys.stderr, level=os.getenv("LOG_LEVEL", "WARNING"), diagnose=False)
 KEYS = ["SARVAM_API_KEY", "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
 WEB = Path(__file__).parent.parent / "web"
 KEEP_SECS = 60 * 60
-MAX_LIVE_CALLS = 6  # each uses about 10 of the 60 requests a minute Sarvam allows on its 105B models
+MAX_LIVE_CALLS = 6  # together they peak at 50 of the 60 requests a minute Sarvam allows on its 105B models
 MAX_AUDIO_BYTES = 2_000_000
 PRACTICE_VOICES = ["mani_hi_conversational", "tarun_hi_conversational", "shubh_hi_customer"]
 AUDIO_TYPES = {"audio/webm", "audio/mp4", "audio/ogg", "audio/wav"}
 
 
 class Allowance:
-    """Caps how often strangers can spend our credits in a day."""
+    """Caps how often strangers can spend our credits in a day: all of them together, and a quarter of that each."""
 
     def __init__(self, limit: int):
         self._limit, self._used = limit, deque()
 
-    def spend(self) -> None:
-        while self._used and self._used[0] < time.time() - 86400:
+    def spend(self, request: Request) -> None:
+        visitor = (
+            request.headers.get("x-real-ip") or request.client.host
+        )  # behind a host's proxy, only the header is them
+        while self._used and self._used[0][0] < time.time() - 86400:
             self._used.popleft()
         if len(self._used) >= self._limit:
             raise HTTPException(429, "Today's limit for this demo has been reached. Try again tomorrow.")
-        self._used.append(time.time())
+        if sum(who == visitor for _, who in self._used) >= self._limit / 4:
+            raise HTTPException(429, "You've used your share of today's demo calls. Try again tomorrow.")
+        self._used.append((time.time(), visitor))
 
 
-# shortcut: one shared limit, so one person can use it all up; limit per visitor if that happens
 requests_allowed = Allowance(int(os.getenv("REQUESTS_PER_DAY", "60")))
 voice_notes_allowed = Allowance(int(os.getenv("REQUESTS_PER_DAY", "60")) * 2)
 
@@ -208,21 +213,16 @@ def _shop(link: str) -> tuple[Session, Seat]:
     raise HTTPException(404, "This call link has expired.")
 
 
-@app.get("/")
-def customer_page():
-    return FileResponse(WEB / "index.html")
-
-
 @app.get("/s/{link}")
 def shop_page(link: str):
     return FileResponse(WEB / "shop.html")
 
 
 @app.post("/api/requests", status_code=201)
-async def start_request(new: NewRequest) -> dict:
+async def start_request(new: NewRequest, request: Request) -> dict:
     if len(set(new.shops)) < 3:
         raise HTTPException(422, "Give each shop a different name.")
-    requests_allowed.spend()
+    requests_allowed.spend(request)
     try:
         plan = await planner.plan(new.text)
     except planner.NotAnEnquiry as problem:
@@ -244,7 +244,7 @@ async def voice_note(request: Request) -> dict:
         audio += chunk
         if len(audio) > MAX_AUDIO_BYTES:
             raise HTTPException(413, "That recording is too long. Keep it under 30 seconds.")
-    voice_notes_allowed.spend()
+    voice_notes_allowed.spend(request)
     try:
         return {"text": await transcribe(bytes(audio), kind)}
     except SarvamError:
@@ -279,7 +279,7 @@ async def tell_shop(session_id: str, number: int, reply: Reply) -> None:
         raise HTTPException(409, f"{seat.name} is no longer waiting for this.")
 
 
-@app.get("/api/requests/{session_id}/shops/{number}/clips/{turn}")
+@app.get("/api/requests/{session_id}/shops/{number}/clips/{turn}.wav")
 def clip(session_id: str, number: int, turn: int) -> Response:
     _, seat = _seat(session_id, number)
     if not seat.call or not 0 <= turn < len(seat.call.clips) or not seat.call.clips[turn]:
@@ -325,3 +325,6 @@ async def _skip(session: Session, seat: Seat) -> None:
     else:
         session.board.finish(seat.name)
         session.touch()
+
+
+app.mount("/", StaticFiles(directory=WEB, html=True))  # the customer's page, and the recorded session if there is one

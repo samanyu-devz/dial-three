@@ -6,6 +6,7 @@
 # Recordings and call transcripts
 clips/
 reports/
+web/recording/
 *.wav
 
 # Tools
