@@ -105,6 +105,7 @@ $('answer').onclick = async () => {
     await join(pass)
   } catch (error) {
     ended = true
+    room?.disconnect()
     $('need').textContent = ''
     show('Couldn’t connect the call', error.message || 'Ask for a new link and try again.')
   }

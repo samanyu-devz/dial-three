@@ -2,7 +2,7 @@
 
 from app.board import Board
 
-CLOSING = "ठीक है जी, जानकारी के लिए बहुत धन्यवाद। नमस्ते!"
+CLOSING = "जानकारी के लिए बहुत धन्यवाद। नमस्ते!"
 STILL_THERE = "हैलो जी, आप सुन रहे हैं?"
 HOLD = "बस एक मिनट जी, मैं पूछ रही हूँ।"
 QUIET = "(The line has gone quiet. Ask the next thing still to ask.)"
@@ -14,9 +14,7 @@ def customer_says(question: str, answer: str) -> str:
 
 def opening(board: Board) -> str:
     first = next(iter(board.questions.values()))
-    return (
-        f"नमस्ते जी, मैं एक AI असिस्टेंट हूँ, एक ग्राहक की तरफ़ से बात कर रही हूँ। ये कॉल रिकॉर्ड हो रही है। {board.request} {first.ask}"
-    )
+    return f"नमस्ते जी, मैं एक ग्राहक की तरफ़ से AI असिस्टेंट बोल रही हूँ। ये कॉल रिकॉर्ड हो रही है। {board.request} {first.ask}"
 
 
 def caller(board: Board, shop: str) -> str:

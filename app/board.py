@@ -169,10 +169,14 @@ class Board:
         return question, True
 
     def pending(self, shop: str) -> list[Question]:
-        """What this shop still has to tell us. Empty once the call is over."""
+        """What this shop still has to tell us: the price, then what a shop brought up, then the rest.
+
+        Empty once the call is over.
+        """
         if not self.shops[shop].live:
             return []
-        return [q for q in self.questions.values() if self._open(shop, q)]
+        still = [q for q in self.questions.values() if self._open(shop, q)]
+        return sorted(still, key=lambda q: (q.kind != "price", q.raised_by is None))
 
     def finish(self, shop: str) -> None:
         self.shops[shop].live = False

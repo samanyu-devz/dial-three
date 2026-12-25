@@ -3,7 +3,15 @@ import io
 import wave
 
 import pytest
-from pipecat.frames.frames import EndFrame, InputAudioRawFrame, TTSSpeakFrame, VADUserStartedSpeakingFrame
+from pipecat.frames.frames import (
+    BotStoppedSpeakingFrame,
+    EndFrame,
+    InputAudioRawFrame,
+    InterruptionFrame,
+    ProposedUserStartedSpeakingFrame,
+    ProposedUserStoppedSpeakingFrame,
+    TTSSpeakFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection
 
 from app import prompts
@@ -71,8 +79,8 @@ def test_call_ends_only_when_everything_is_known(calls):
         board, a, _ = await calls()
         a.replies = [found([price(600, "600 लगेगा")])]
         await a._read("600 लगेगा")
-        assert [type(f) for f in a.sent] == [TTSSpeakFrame, EndFrame]
-        assert a.sent[0].text == prompts.CLOSING and not a.sent[0].interruptible
+        assert [type(f) for f in a.sent] == [InterruptionFrame, TTSSpeakFrame, EndFrame]
+        assert a.sent[1].text == prompts.CLOSING and not a.sent[1].interruptible
         assert not board.shops["A"].live and board.shops["B"].live
 
     asyncio.run(run())
@@ -151,8 +159,15 @@ def test_a_clip_holds_the_reply_with_a_second_before_it():
                 frame = InputAudioRawFrame(audio=byte * 3200, sample_rate=16000, num_channels=1)
                 await ear.process_frame(frame, FrameDirection.DOWNSTREAM)
 
+        async def notice(event):
+            await ear.process_frame(event(), FrameDirection.UPSTREAM)
+
+        await notice(ProposedUserStartedSpeakingFrame)
+        await hear(b"\x03", 4)  # hello, said over our opening line
+        await notice(ProposedUserStoppedSpeakingFrame)
+        await notice(BotStoppedSpeakingFrame)
         await hear(b"\x01", 5)
-        await ear.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.UPSTREAM)
+        await notice(ProposedUserStartedSpeakingFrame)
         await hear(b"\x02", 3)
         with wave.open(io.BytesIO(ear.take())) as clip:
             sound = clip.readframes(clip.getnframes())

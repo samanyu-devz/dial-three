@@ -16,13 +16,17 @@ from livekit import api
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InterruptionFrame,
     LLMContextFrame,
     LLMMessagesAppendFrame,
+    ProposedUserStartedSpeakingFrame,
+    ProposedUserStoppedSpeakingFrame,
     TTSSpeakFrame,
-    VADUserStartedSpeakingFrame,
 )
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.pipeline import Pipeline
@@ -38,6 +42,7 @@ from pipecat.services.sarvam.stt import SarvamRealtimeSTTService
 from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.livekit.transport import LiveKitParams, LiveKitTransport
+from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
 from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
 from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
@@ -51,7 +56,8 @@ TALKER = "sarvam-105b-conversations"
 CALLER_VOICE = "aparna_hi_customer"
 CONNECT_SECS = 25
 MAX_CALL_SECS = 180
-IDLE_SECS = 12
+IDLE_SECS = 12  # how long the shop may stay silent before we speak up
+REPLY_SECS = 6  # how long our own reply may take before we try again
 MAX_HOLDS = 4  # how many times to ask the shop to wait while the customer types an answer
 
 
@@ -82,24 +88,41 @@ class LivePrompt(FrameProcessor):
 
 
 class Ear(FrameProcessor):
-    """Keeps the sound of the reply being spoken, so the customer can check any answer by ear."""
+    """Follows who is speaking, and keeps the sound of each reply so the customer can check any answer by ear."""
 
     LEAD, LIMIT = 1, 20  # seconds kept before the first word, and at most
 
     def __init__(self):
         super().__init__()
-        self._sound, self._rate, self._speaking = bytearray(), 16000, False
+        self._sound, self._rate = bytearray(), 16000
+        self._replying = self.they_speak = self.we_speak = False
+        self.our_turn = True  # whether the line is waiting for us rather than for them
+        self.last_sound = time.time()
+
+    @property
+    def quiet_secs(self) -> float:
+        return 0 if self.they_speak or self.we_speak else time.time() - self.last_sound
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if isinstance(frame, VADUserStartedSpeakingFrame):
-            self._speaking = True
+        if isinstance(frame, ProposedUserStartedSpeakingFrame):
+            self.they_speak = self._replying = True
+        elif isinstance(frame, ProposedUserStoppedSpeakingFrame):
+            self.they_speak, self.our_turn, self.last_sound = False, True, time.time()
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            self.we_speak = True
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self.we_speak, self.our_turn, self.last_sound = False, False, time.time()
+            self._trim(self.LEAD)  # what they said over our line wasn't the reply to it
+            self._replying = self.they_speak
         elif isinstance(frame, InputAudioRawFrame):
             self._rate = frame.sample_rate
             self._sound += frame.audio
-            seconds = self.LIMIT if self._speaking else self.LEAD
-            del self._sound[: -seconds * self._rate * 2]
+            self._trim(self.LIMIT if self._replying else self.LEAD)
         await self.push_frame(frame, direction)
+
+    def _trim(self, seconds: int) -> None:
+        del self._sound[: -seconds * self._rate * 2]
 
     def take(self) -> bytes:
         """The reply that just ended, as a WAV file."""
@@ -109,20 +132,23 @@ class Ear(FrameProcessor):
             clip.setsampwidth(2)
             clip.setframerate(self._rate)
             clip.writeframes(self._sound)
-        self._sound, self._speaking = bytearray(), False
+        self._sound, self._replying = bytearray(), False
         return file.getvalue()
 
 
 class Voice:
     """Someone on the line: hears with Saaras, thinks with a Sarvam-hosted model, speaks with Bulbul."""
 
-    def __init__(self, room: str, identity: str, voice: str, model: str, system: Callable[[], str]):
+    def __init__(
+        self, room: str, identity: str, voice: str, model: str, system: Callable[[], str], speaks_first: bool = False
+    ):
         key = os.environ["SARVAM_API_KEY"]
         self.transport = LiveKitTransport(
             url=os.environ["LIVEKIT_URL"],
             token=token(room, identity),
             room_name=room,
-            params=LiveKitParams(audio_in_enabled=True, audio_out_enabled=True),
+            # LiveKit takes sound a second ahead by default, so we'd think we had finished speaking too soon.
+            params=LiveKitParams(audio_in_enabled=True, audio_out_enabled=True, audio_out_queue_size_ms=300),
         )
         stt = SarvamRealtimeSTTService(
             api_key=key,
@@ -139,12 +165,13 @@ class Voice:
             LLMContext([]),
             user_params=LLMUserAggregatorParams(
                 vad_analyzer=SileroVADAnalyzer(),
-                user_idle_timeout=IDLE_SECS,
                 # Two real words are needed to cut the speaker off, so noise can't.
                 user_turn_strategies=UserTurnStrategies(
                     start=[MinWordsUserTurnStartStrategy(min_words=2)],
                     stop=[ExternalUserTurnStopStrategy()],
                 ),
+                # People say hello as they pick up. That mustn't cut off the line that says we are an AI.
+                user_mute_strategies=[MuteUntilFirstBotCompleteUserMuteStrategy()] if speaks_first else [],
             ),
         )
         self.ear = Ear()
@@ -177,10 +204,9 @@ class Call:
         self._reading = asyncio.Lock()
         self._unread: list[str] = []
         self._jobs: set[asyncio.Task] = set()
-        self._timer: asyncio.Task | None = None
-        self._closing = self._prompted = self._hanging = False
+        self._closing = self._prompted = self._hanging = self._stuck = False
         self._holds = 0
-        self.voice = Voice(room, "caller", CALLER_VOICE, TALKER, lambda: prompts.caller(board, shop))
+        self.voice = Voice(room, "caller", CALLER_VOICE, TALKER, lambda: prompts.caller(board, shop), speaks_first=True)
         self._listen()
 
     @property
@@ -192,7 +218,7 @@ class Call:
         return round((self.ended or time.time()) - self.started) if self.started else 0
 
     async def start(self, runner: WorkerRunner) -> None:
-        self._timer = asyncio.create_task(self._keep_time())
+        self._job(self._watch())
         await runner.add_workers(self.voice.worker)
 
     async def tell(self, answer: str) -> bool:
@@ -214,11 +240,13 @@ class Call:
     def _listen(self) -> None:
         voice = self.voice
 
-        @voice.transport.event_handler("on_first_participant_joined")
-        async def joined(_, participant):
-            self.started = time.time()
+        @voice.transport.event_handler("on_audio_track_subscribed")
+        async def picked_up(_, participant):
+            if self.started:
+                return  # their microphone came back after a dropout
+            self.started = voice.ear.last_sound = time.time()
             self._on_change()
-            await voice.worker.queue_frames([TTSSpeakFrame(prompts.opening(self.board))])
+            await self._say(prompts.opening(self.board))
 
         @voice.transport.event_handler("on_participant_disconnected")
         async def left(_, participant):
@@ -231,26 +259,12 @@ class Call:
                 self._prompted = self._hanging = False
                 self._job(self._read(message.content.strip(), clip))
 
-        @voice.user.event_handler("on_user_turn_idle")
-        async def quiet(_):
-            if self.board.shops[self.shop].asks:
-                self._holds += 1
-                if self._holds > MAX_HOLDS:
-                    await self.tell("The customer isn't sure.")
-                else:
-                    await voice.worker.queue_frames([TTSSpeakFrame(prompts.HOLD)])
-            elif self._prompted:
-                await self._close()
-            else:
-                self._prompted = True
-                await voice.worker.queue_frames([TTSSpeakFrame(prompts.STILL_THERE)])
-
         @voice.assistant.event_handler("on_assistant_turn_stopped")
         async def spoke(_, message):
             if message.content:
                 self.talk.append({"who": "caller", "text": message.content})
                 logger.info(f"[{self.shop}] caller: {message.content}")
-                self._hanging = "?" not in message.content
+                self._hanging, self._stuck = "?" not in message.content, False
                 self._on_change()
                 await self._carry_on()
 
@@ -260,6 +274,8 @@ class Call:
 
         @voice.worker.event_handler("on_pipeline_finished")
         async def finished(_, frame):
+            if isinstance(frame, EndFrame):  # we said goodbye, rather than being cut off
+                self.talk.append({"who": "caller", "text": prompts.CLOSING})
             self._over()
             await self._delete_room()
 
@@ -302,6 +318,31 @@ class Call:
             self._hanging = False
             await self._nudge(prompts.QUIET)
 
+    async def _speak_up(self) -> None:
+        """The line has gone quiet. Say something once, and if that changes nothing, end the call."""
+        if self.voice.ear.our_turn:  # our reply never came, so a request to Sarvam must have failed
+            if self._stuck:
+                await self.hang_up()
+            elif self.said:
+                await self._nudge(prompts.QUIET)
+            else:
+                await self._say(prompts.opening(self.board))
+            self._stuck = True
+        elif self.board.shops[self.shop].asks:
+            self._holds += 1
+            if self._holds > MAX_HOLDS:
+                await self.tell("The customer isn't sure.")
+            else:
+                await self._say(prompts.HOLD)
+        elif self._prompted:
+            await self._close()
+        else:
+            self._prompted = True
+            await self._say(prompts.STILL_THERE)
+
+    async def _say(self, line: str) -> None:
+        await self.voice.worker.queue_frames([TTSSpeakFrame(line)])
+
     async def _nudge(self, note: str) -> None:
         await self.voice.worker.queue_frames(
             [LLMMessagesAppendFrame([{"role": "user", "content": note}], run_llm=True)]
@@ -332,9 +373,11 @@ class Call:
     async def _close(self) -> None:
         if not self._closing:
             self._over()
-            goodbye = TTSSpeakFrame(prompts.CLOSING)
+            goodbye = TTSSpeakFrame(prompts.CLOSING, append_to_context=False)
             goodbye.interruptible = False
-            await self.voice.worker.queue_frames([goodbye, EndFrame()])
+            # The talker may be about to ask what the reader has just settled. Drop that unless it has begun.
+            drop = [] if self.voice.ear.we_speak else [InterruptionFrame()]
+            await self.voice.worker.queue_frames([*drop, goodbye, EndFrame()])
 
     def _over(self) -> None:
         self._closing = True
@@ -342,18 +385,23 @@ class Call:
         self.board.finish(self.shop)
         self._on_change()
 
-    async def _keep_time(self) -> None:
-        await asyncio.sleep(CONNECT_SECS)
-        if self.started is None:
-            logger.error(f"[{self.shop}] nobody joined within {CONNECT_SECS} seconds")
-            await self.hang_up()
-        await asyncio.sleep(MAX_CALL_SECS)
-        await self._close()
+    async def _watch(self) -> None:
+        """Speaks up when the line goes quiet, and ends a call that nobody joins or that runs too long."""
+        made, ear = time.time(), self.voice.ear
+        while not self._closing:
+            await asyncio.sleep(0.5)
+            if self.started is None:
+                if time.time() - made > CONNECT_SECS:
+                    logger.error(f"[{self.shop}] nobody joined within {CONNECT_SECS} seconds")
+                    await self.hang_up()
+            elif time.time() - self.started > MAX_CALL_SECS:
+                await self._close()
+            elif ear.quiet_secs > (REPLY_SECS if ear.our_turn else IDLE_SECS):
+                ear.last_sound = time.time()
+                await self._speak_up()
 
     async def _delete_room(self) -> None:
         """Ending the pipeline alone would leave the shopkeeper sitting in an open call."""
-        if self._timer:
-            self._timer.cancel()
         try:
             async with api.LiveKitAPI() as livekit:
                 await livekit.room.delete_room(api.DeleteRoomRequest(room=self.room))

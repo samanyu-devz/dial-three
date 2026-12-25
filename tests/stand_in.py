@@ -1,0 +1,346 @@
+"""A stand-in for Sarvam and LiveKit on this computer, for running whole calls with no keys.
+
+    python -m tests.stand_in        then open http://localhost:8000
+
+Everything on our side is real: the pipelines, turn-taking, prompts, reader, board and hanging up. Only the far ends
+are made up, so this says nothing about Sarvam's Hindi, hearing or speed.
+
+Sound carries its own words. Each line is spoken as one steady level, and LINES[level] says what the words were.
+"""
+
+import asyncio
+import base64
+import contextlib
+import itertools
+import json
+import re
+import struct
+import time
+from collections import Counter, defaultdict
+from types import SimpleNamespace
+
+import pytest
+import uvicorn
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
+from livekit import api, rtc
+from openai import AsyncOpenAI
+from pipecat.audio.vad.vad_analyzer import VADAnalyzer
+from pipecat.transports.livekit import transport as livekit
+
+from app import call, prompts
+from app import sarvam as sarvam_requests
+from tests.scripted import FAKE_KEYS, PLAN, answer, condition, found
+
+LETTER = 0.07  # seconds of speech per letter
+THINK = 0.3  # seconds each service takes to begin its answer
+SILENCE = 0.5  # seconds of quiet that end a reply
+
+LINES: dict[int, str] = {}
+MEANING: dict[str, dict] = {}  # what each shopkeeper's line settles, for the reader to find
+ASKS: dict[str, str] = {}  # lines in which the shopkeeper asks the customer something
+faults: Counter[str] = Counter()  # how many times each should fail: "talker", "reader", "voice", "ears"
+deleted: list[str] = []
+_count = itertools.count()
+
+
+def spoken(text: str, rate: int) -> bytes:
+    level = 50 * (next(_count) % 600 + 1)
+    LINES[level] = text
+    return struct.pack("<h", level) * int(len(text) * LETTER * rate)
+
+
+def words(heard: dict[int, float]) -> str:
+    """The words in the part of each line that was heard."""
+    said = []
+    for level, seconds in heard.items():
+        line = LINES[level].split()
+        said += line[: round(len(line) * seconds / (len(LINES[level]) * LETTER))]
+    return " ".join(said)
+
+
+class Room(livekit.LiveKitTransportClient):
+    """One end of a call. The other end is in the same process."""
+
+    rooms: dict[str, list["Room"]] = defaultdict(list)
+
+    @property
+    def others(self) -> list["Room"]:
+        return [end for end in self.rooms[self._room_name] if end is not self]
+
+    async def setup(self, setup) -> None:
+        self._task_manager = setup.task_manager
+
+    async def connect(self) -> None:
+        self._disconnect_counter += 1
+        if self._connected:
+            return
+        self._connected, self.heard = True, bytearray()
+        self._audio_source = SimpleNamespace(clear_queue=lambda: [end.heard.clear() for end in self.others])
+        self.rooms[self._room_name].append(self)
+        for end in self.others:
+            for one in (end, self):
+                await one._participant_connected("them")
+                await one._callbacks.on_audio_track_subscribed("them")
+
+    async def disconnect(self) -> None:
+        self._disconnect_counter -= 1
+        if not self._connected or self._disconnect_counter > 0:
+            return
+        self._connected = False
+        self.rooms[self._room_name].remove(self)
+        for end in self.others:
+            await end._callbacks.on_participant_disconnected("them")
+
+    async def publish_audio(self, audio: rtc.AudioFrame) -> bool:
+        samples = audio.samples_per_channel * 16000 // audio.sample_rate
+        for end in self.others:
+            end.heard += bytes(audio.data)[:2] * samples
+        if not self.others:
+            await asyncio.sleep(samples / 16000)
+        while any(len(end.heard) > self._params.audio_out_queue_size_ms * 32 for end in self.others):
+            await asyncio.sleep(0.01)
+        return True
+
+    async def get_next_audio_frame(self):
+        """20 ms of sound every 20 ms, silence included, as a real room sends it."""
+        due = time.monotonic()
+        while True:
+            due += 0.02
+            await asyncio.sleep(max(0, due - time.monotonic()))
+            sound = bytes(self.heard[:640]).ljust(640, b"\0")
+            del self.heard[:640]
+            if self.others:
+                yield SimpleNamespace(frame=rtc.AudioFrame(sound, 16000, 1, 320)), "them"
+
+
+class Person(Room):
+    """Someone answering on a phone. `replies` says what to answer to a line with certain words in it."""
+
+    def __init__(self, room: str, replies: dict[str, str]):
+        super().__init__("", "", room, None, self, "person")
+        self.replies = replies
+        self.lines: list[tuple[str, float]] = []  # each line heard, and how much of it came through
+
+    def __getattr__(self, name: str):
+        if name.startswith("on_"):
+            return lambda *_: asyncio.sleep(0)  # a person needs none of the transport's events
+        raise AttributeError(name)
+
+    def say(self, text: str) -> None:
+        for end in self.others:
+            end.heard += spoken(text, 16000)
+
+    async def listen(self) -> None:
+        level, seconds = 0, 0.0
+        async for event, _ in self.get_next_audio_frame():
+            now = struct.unpack_from("<h", bytes(event.frame.data), 320)[0]
+            if now != level:
+                if level:
+                    line = LINES[level]
+                    self.lines.append((line, seconds / (len(line) * LETTER)))
+                    for part, reply in self.replies.items():
+                        if part in line:
+                            self.say(reply)
+                level, seconds = now, 0.0
+            seconds += 0.02
+
+    async def hears(self, line: str) -> None:
+        async with asyncio.timeout(25):
+            while line not in dict(self.lines):
+                await asyncio.sleep(0.02)
+
+
+class Meter(VADAnalyzer):
+    """Takes any sound for speech."""
+
+    def num_frames_required(self) -> int:
+        return 512
+
+    def voice_confidence(self, buffer: bytes) -> float:
+        return float(any(buffer))
+
+    def _get_smoothed_volume(self, audio: bytes) -> float:
+        return 1.0
+
+
+sarvam = FastAPI()
+
+
+@sarvam.websocket("/hear")
+async def hear(ws: WebSocket) -> None:
+    await ws.accept()
+    await ws.send_json({"event": "session.begin", "request_id": "stand-in"})
+    heard, quiet = {}, 0.0
+    async for message in ws.iter_json():
+        if message["event"] != "audio_input":
+            continue
+        sound = base64.b64decode(message["audio"])
+        seconds = len(sound) / 32000
+        level = struct.unpack_from("<h", sound, len(sound) // 4 * 2)[0]
+        if level:
+            if failing("ears"):
+                return await ws.close(1011)
+            if not heard:
+                await ws.send_json({"event": "vad.speech_start"})
+            heard[level], quiet = heard.get(level, 0) + seconds, 0.0
+            await ws.send_json({"event": "transcript.partial", "text": words(heard)})
+        elif heard:
+            quiet += seconds
+            if quiet >= SILENCE:
+                await ws.send_json({"event": "vad.speech_end"})
+                await asyncio.sleep(THINK / 3)
+                await ws.send_json({"event": "transcript.final", "text": words(heard)})
+                heard = {}
+
+
+@sarvam.websocket("/speak")
+async def speak(ws: WebSocket) -> None:
+    await ws.accept()
+    text, rate = "", 24000
+    with contextlib.suppress(WebSocketDisconnect, RuntimeError):  # hung up on while speaking
+        async for message in ws.iter_json():
+            if message["type"] == "config":
+                rate = int(message["data"]["speech_sample_rate"])
+            elif message["type"] == "text":
+                text += message["data"]["text"]
+            elif message["type"] == "flush" and text.strip():
+                await asyncio.sleep(THINK)
+                if failing("voice"):
+                    return await ws.close()
+                sound = base64.b64encode(spoken(text.strip(), rate)).decode()
+                text = ""
+                await ws.send_json({"type": "audio", "data": {"audio": sound}})
+                await ws.send_json({"type": "event", "data": {"event_type": "final"}})
+
+
+@sarvam.post("/{version}/chat/completions")
+async def think(request: Request):
+    body = await request.json()
+    system, last = body["messages"][0]["content"], body["messages"][-1]["content"]
+    await asyncio.sleep(THINK)
+    if failing("talker" if body.get("stream") else "reader"):
+        return Response(status_code=500)
+    if not body.get("stream"):
+        reply = PLAN if system == prompts.PLANNER else reader(last)
+        return completion("message", json.dumps(reply, ensure_ascii=False))
+    reply = shopkeeper(system, last) if body["model"] == "gemma4" else talker(system, body["messages"])
+    pieces = [completion("delta", word) for word in re.findall(r"\S+\s*", reply)]
+    lines = [f"data: {json.dumps(piece)}\n\n" for piece in pieces] + ["data: [DONE]\n\n"]
+    return StreamingResponse(iter(lines), media_type="text/event-stream")
+
+
+def failing(service: str) -> bool:
+    faults[service] -= 1
+    return faults[service] >= 0
+
+
+def completion(part: str, text: str) -> dict:
+    choice = {"index": 0, part: {"role": "assistant", "content": text}, "finish_reason": None}
+    return {"id": "stand-in", "object": "chat.completion", "created": 0, "model": "stand-in", "choices": [choice]}
+
+
+@sarvam.post("/twirp/livekit.RoomService/DeleteRoom")
+async def delete_room(request: Request) -> Response:
+    deleted.append(api.DeleteRoomRequest.FromString(await request.body()).room)
+    return Response(media_type="application/protobuf")
+
+
+def talker(system: str, talk: list[dict]) -> str:
+    """Asks the next open thing, taking whatever it asked last as answered."""
+    if "already checking this" in system or talk[-1]["content"] in ASKS:
+        return "एक मिनट, मैं पूछकर बताती हूँ।"
+    todo = system.split("Still to ask")[1].split("Rules:")[0]
+    asks = []
+    for label, ask in re.findall(r"^- (.+?): (.+)$", todo, re.M):
+        if "Ask how much" in ask:
+            ask = f"{label} का कितना लगेगा?"
+        elif "once more" in ask:
+            ask = f"{label} एक बार फिर बताएँगे?"
+        asks.append(ask)
+    last = next((line["content"] for line in reversed(talk) if line["role"] == "assistant"), "")
+    return next((ask for ask in asks if ask not in last), "ठीक है जी।")
+
+
+def shopkeeper(system: str, heard: str) -> str:
+    """Answers from the facts it was given, in the plainest words."""
+    price = int(re.search(r"Price: (\d+)", system)[1])
+    extra, cost = re.search(r"- (.+) is (?:(\d+) rupees extra|included)", system).groups()
+    when = re.search(r"Can be done: (.+)\.", system)[1]
+    if extra in heard:
+        line = f"{extra} का {cost} रुपये।" if cost else f"{extra} इसी में है।"
+        means = {extra: (f"₹{cost}", int(cost)) if cost else ("Included", 0)}
+    elif "कब" in heard:
+        line, means = f"{when} तक हो जाएगा।", {"When": (when, None)}
+    elif "और कोई चार्ज" in heard:
+        line, means = "नहीं जी, बस इतना ही।", {"Other charges": ("None", 0)}
+    elif "कितन" in heard:
+        line, means = f"{price} रुपये लगेंगे।", {"Price": (f"₹{price}", price)}
+        if "Mention that it is separate" in system:
+            line = f"{price} रुपये, {extra} का अलग से।"
+            means[extra] = ("Extra", None)
+    else:
+        return "हाँ जी, बोलिए।"
+    MEANING[line] = means
+    return line
+
+
+def reader(prompt: str) -> dict:
+    known = {label: name for name, label in re.findall(r"^- (\w+) \((.+)\)$", prompt, re.M)}
+    reply = prompt.split("NEW REPLY: ")[1]
+    result = found(shop_asks=next((asks for line, asks in ASKS.items() if line in reply), None))
+    for line, means in MEANING.items():
+        if line in reply:
+            for label, (value, amount) in means.items():
+                if label in known:
+                    result["answers"].append(answer(known[label], value, amount, line))
+                else:
+                    ask = f"{label} का अलग से लगेगा क्या?"
+                    result["new_conditions"].append(condition(label, ask, value, amount, line))
+    return result
+
+
+@contextlib.asynccontextmanager
+async def running():
+    """Start the stand-in and point the app at it."""
+    server = uvicorn.Server(uvicorn.Config(sarvam, port=0, log_level="error"))
+    server.capture_signals = contextlib.nullcontext  # Ctrl+C belongs to the app
+    serving = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    here = f"127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+
+    class Hearing(call.SarvamRealtimeSTTService):
+        def __init__(self, **options):
+            super().__init__(base_url=f"ws://{here}/hear", **options)
+
+    class Speaking(call.SarvamTTSService):
+        def __init__(self, **options):
+            super().__init__(url=f"ws://{here}/speak", **options)
+
+    class Thinking(call.SarvamLLMService):
+        _DEFAULT_BASE_URL = f"http://{here}"
+
+    client = AsyncOpenAI(api_key="test", base_url=f"http://{here}/v2", max_retries=0)
+    with pytest.MonkeyPatch.context() as swap:
+        for name, value in (FAKE_KEYS | {"LIVEKIT_URL": f"http://{here}"}).items():
+            swap.setenv(name, value)
+        swap.setattr(call, "SarvamRealtimeSTTService", Hearing)
+        swap.setattr(call, "SarvamTTSService", Speaking)
+        swap.setattr(call, "SarvamLLMService", Thinking)
+        swap.setattr(call, "SileroVADAnalyzer", Meter)
+        swap.setattr(livekit, "LiveKitTransportClient", Room)
+        swap.setattr(sarvam_requests, "_client", lambda: client)
+        yield
+    Room.rooms.clear()
+    server.should_exit = True
+    await serving
+
+
+async def main() -> None:
+    async with running():
+        await uvicorn.Server(uvicorn.Config("app.server:app", port=8000)).serve()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
