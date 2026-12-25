@@ -51,9 +51,8 @@ class Allowance:
         self._limit, self._used = limit, deque()
 
     def spend(self, request: Request) -> None:
-        visitor = (
-            request.headers.get("x-real-ip") or request.client.host
-        )  # behind a host's proxy, only the header is them
+        # Behind a host's proxy, only this header says who the visitor is.
+        visitor = request.headers.get("x-real-ip") or request.client.host
         while self._used and self._used[0][0] < time.time() - 86400:
             self._used.popleft()
         if len(self._used) >= self._limit:
