@@ -271,6 +271,7 @@ function open() {
   for (const [name, shown] of [['start', !id], ['rules', !id], ['progress', id], ['results', id]]) $(name).hidden = !shown
   document.querySelectorAll('[data-made]').forEach((node) => node.remove())
   document.body.classList.toggle('calling', id)
+  scrollTo(0, 0) // the button that starts the calls is at the bottom of the form
   $('trouble').textContent = $('verdict').textContent = $('asked').textContent = ''
   $('invite').hidden = $('recorded').hidden = true
   state = known = null
@@ -324,7 +325,7 @@ function put(parent, key, tag, shows, fill) {
 function draw() {
   const { shops, questions } = state
   $('asked').textContent = state.text
-  $('verdict').textContent = verdict()
+  $('verdict').textContent = verdict().replace(/ (\d)/g, '\u00a0$1') // keeps “Shop 3” on one line
   $('invite').hidden = !shops.some((shop) => shop.state === 'ringing')
 
   const head = document.querySelector('thead tr')
