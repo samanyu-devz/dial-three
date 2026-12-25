@@ -6,7 +6,7 @@ Many local shops in India don't publish prices, so finding one means phoning sev
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too. You compare full prices, not opening prices.
 
-> Status, 25 December 2026: whole calls run and pass their tests against a stand-in for Sarvam and LiveKit. Not yet tested with live speech.
+> Status, 25 December 2026: in the latest ten test calls with AI shopkeepers, using Sarvam's real speech and models, every price and extra charge came out right, replies took about 1.6 seconds, and no figure was invented. Both ends of those calls ran on one computer. Calls through LiveKit, and with a person answering, are still to be tested.
 
 ## What you see
 
@@ -18,9 +18,9 @@ The part that needs three calls at once: when one shop mentions a charge you did
 
 ## Rules the caller follows
 
-It says it is an AI and that the call is recorded in its first line, and talking over that line doesn't cut it off. It never bargains, books or agrees to anything, and never mentions other shops.
+It says it is an AI and that the call is recorded in its first line, and talking over that line doesn't cut it off. It never bargains, books or agrees to anything, and never mentions other shops. It says each price back, so a shop can correct one it misheard.
 
-Some rules don't depend on the AI behaving. An answer is stored only if the shop's own words contain it, and a price only if that figure was spoken. Otherwise the shop is asked to say it again.
+Some rules don't depend on the AI behaving. An answer is stored only if the shop's own words contain it, and a price only if that figure was spoken. Otherwise the shop is asked to say it again. And a charge a shop called extra doesn't become free because it then says "nothing else": it is asked how much.
 
 ## What it uses from Sarvam
 
@@ -85,10 +85,11 @@ Any host that keeps one container running will do. It has to be a single process
 
 ```
 python -m pytest            # two to three minutes, no keys needed
-python -m tests.practice    # ten real calls with AI shopkeepers. Uses Sarvam credits
+python -m tests.reading     # 60 typical shop replies, read by the real model. Uses a few Sarvam credits
+python -m tests.practice    # ten real calls with AI shopkeepers. Uses more
 ```
 
-The first one includes whole calls through the real audio pipelines, with Sarvam and LiveKit played by `tests/stand_in.py`: a hello over the first line, a silent shop, a question for the customer, and each service failing. The second scores right prices, questions that crossed between calls, reply delay and invented prices.
+The first one includes whole calls through the real audio pipelines, with Sarvam and LiveKit played by `tests/stand_in.py`: a hello over the first line, a silent shop, a question for the customer, and each service failing. The second checks what each reply puts in the table. The third scores right prices, questions that crossed between calls, reply delay and invented prices.
 
 ## Privacy
 

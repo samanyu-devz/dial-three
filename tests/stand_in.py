@@ -290,17 +290,17 @@ def shopkeeper(system: str, heard: str) -> str:
 
 
 def reader(prompt: str) -> dict:
-    known = {label: name for name, label in re.findall(r"^- (\w+) \((.+)\)$", prompt, re.M)}
+    known = {label: name for name, label in re.findall(r"^- (\w+) \((.+?)\): ", prompt, re.M)}
     reply = prompt.split("NEW REPLY: ")[1]
-    result = found(shop_asks=next((asks for line, asks in ASKS.items() if line in reply), None))
+    line, asks = next(((line, asks) for line, asks in ASKS.items() if line in reply), ("", None))
+    result = found(shop_asks=asks, asks_quote=line)
     for line, means in MEANING.items():
         if line in reply:
             for label, (value, amount) in means.items():
                 if label in known:
                     result["answers"].append(answer(known[label], value, amount, line))
                 else:
-                    ask = f"{label} का अलग से लगेगा क्या?"
-                    result["new_conditions"].append(condition(label, ask, value, amount, line))
+                    result["new_conditions"].append(condition(label, label, value, amount, line))
     return result
 
 

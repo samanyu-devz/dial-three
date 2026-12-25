@@ -535,7 +535,7 @@ function draw() {
       return shop.state === 'talking' ? [el('p', { className: 'say ours', textContent: 'Our AI is saying who it is and what you need.' })] : []
     }).setAttribute('role', 'cell')
 
-    const best = shop.name === state.cheapest
+    const best = cheapest().includes(shop)
     const td = put($('bill'), `bill${n}`, 'td', [shop.total, shop.complete, shop.live, best && over], (td) => bill(td, shop, best && over))
     td.classList.toggle('best', best)
     td.classList.toggle('won', best && over)
@@ -544,7 +544,7 @@ function draw() {
 
   const news = []
   const order = ['price', 'extra', 'info']
-  const rows = questions.toSorted((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
+  const rows = questions.toSorted((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || !a.raised_by - !b.raised_by)
   for (const [place, question] of rows.entries()) {
     const raised = question.raised_by
     const from = shops.findIndex((shop) => shop.name === raised)
@@ -597,14 +597,23 @@ const stillToAsk = ({ id, raised_by }) => state.shops.flatMap((shop, n) =>
 
 const firstPrice = (shop) => shop.cells[state.questions.find((question) => question.kind === 'price').id].amount
 
+/** Every shop at the lowest full price, as two can charge the same. */
+function cheapest() {
+  const best = state.shops.find((shop) => shop.name === state.cheapest)
+  return state.shops.filter((shop) => best && shop.complete && shop.total === best.total)
+}
+
 /** The headline, and a line under it that says why. */
 function verdict() {
-  const { shops, questions, cheapest, could_be_cheaper: unsure } = state
-  const best = shops.find((shop) => shop.name === cheapest)
+  const { shops, questions, could_be_cheaper: unsure } = state
+  const winners = cheapest()
+  const [best] = winners
+  const names = list(winners.map((shop) => shop.name))
+  const are = winners.length > 1 ? 'are' : 'is'
   if (shops.some((shop) => shop.live)) {
     const crossing = questions.findLast((question) => stillToAsk(question).length)
     if (crossing) return [`${crossing.raised_by} mentioned ${inSentence(crossing.label)}. Asking ${list(stillToAsk(crossing).map((n) => shops[n].name))} too.`, '']
-    if (best) return [`${cheapest} is cheapest so far, at ${rupees(best.total)}.`, '']
+    if (best) return [`${names} ${are} cheapest so far, at ${rupees(best.total)}.`, '']
     const talking = shops.filter((shop) => shop.live && shop.state !== 'ringing')
     if (talking.length) return [talking.length === 3 ? 'Talking to all three shops.' : `Talking to ${list(talking.map((shop) => shop.name))}.`, '']
     return [shops.every((shop) => shop.state === 'ringing') ? 'Three lines are ringing.' : 'Waiting for someone to answer.', '']
@@ -614,9 +623,10 @@ function verdict() {
   const [trap] = shops.filter((shop) => shop.complete && shop.total > best.total && firstPrice(shop) < best.total).sort((a, b) => firstPrice(a) - firstPrice(b))
   if (trap) because.push(`${trap.name} sounded cheaper at ${rupees(firstPrice(trap))}, but the full bill is ${rupees(trap.total)}.`)
   if (unsure.length) because.push(`${list(unsure)} may cost less, but didn’t give every charge.`)
-  if (shops.filter((shop) => shop.complete).length === 1) return [`Only ${cheapest} gave a full price: ${rupees(best.total)}.`, because.join(' ')]
-  if (unsure.length) return [`${cheapest} has the lowest full price, ${rupees(best.total)}.`, because.join(' ')]
-  return [`${cheapest} is cheapest at ${rupees(best.total)}, everything included.`, because.join(' ')]
+  if (shops.filter((shop) => shop.complete).length === 1) return [`Only ${names} gave a full price: ${rupees(best.total)}.`, because.join(' ')]
+  if (unsure.length) return [`The lowest full price is ${rupees(best.total)}, from ${names}.`, because.join(' ')]
+  if (winners.length === shops.length) return [`All three cost ${rupees(best.total)}, everything included.`, '']
+  return [`${names} ${are} cheapest at ${rupees(best.total)}, everything included.`, because.join(' ')]
 }
 
 function bill(td, shop, won) {

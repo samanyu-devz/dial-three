@@ -117,7 +117,7 @@ def test_no_more_calls_than_the_limit(client, monkeypatch):
 
 def test_practice_shops_differ_and_only_the_first_volunteers_the_extra():
     facts = [planner.practice_facts(scripted.PLAN, n) for n in range(3)]
-    assert "Price: 600" in facts[0] and "Price: 750" in facts[1] and "Price: 550" in facts[2]
+    assert "Price: 600" in facts[0] and "Price: 1850" in facts[1] and "Price: 550" in facts[2]
     assert ["Mention that it is separate" in f for f in facts] == [True, False, False]
 
 

@@ -1,6 +1,8 @@
+import unicodedata
+
 import pytest
 
-from app.board import Board, Question, Rejected, amounts
+from app.board import Board, Question, Rejected, amounts, mend_numbers
 
 
 @pytest.fixture
@@ -41,6 +43,22 @@ def test_amounts_does_not_invent_figures():
     assert amounts("कल आ जाइए") == set()
     assert 2000 not in amounts("ढाई हज़ार") and 3000 not in amounts("साढ़े 3 हज़ार")
     assert amounts("2500 और गैस 800") == {2500, 800}
+
+
+@pytest.mark.parametrize(
+    "heard, meant",
+    [
+        ("सवा 200 रुपये", "225 रुपये"),
+        ("पौने ₹2,000", "1750"),
+        ("साढ़े 300 और विज़िट के सवा 100", "350 और विज़िट के 125"),
+        ("साढ़े 1450 लगेंगे", "1450 लगेंगे"),
+        ("साढ़े 5 बजे तक", "साढ़े 5 बजे तक"),
+        ("साढ़े 3 हज़ार", "साढ़े 3 हज़ार"),
+        ("सवाल 200 का है", "सवाल 200 का है"),
+    ],
+)
+def test_figures_the_speech_recognition_leaves_half_worked_out(heard, meant):
+    assert mend_numbers(heard) == unicodedata.normalize("NFC", meant)
 
 
 def test_answer_keeps_the_turn_it_came_from(board):

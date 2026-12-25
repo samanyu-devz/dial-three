@@ -78,6 +78,14 @@ def test_a_failed_service_does_not_leave_the_line_dead(service, times):
     assert person.lines[0][0] == prompts.opening(made.board)
 
 
+def test_a_talker_that_thinks_it_is_done_does_not_go_round_in_circles(monkeypatch):
+    """Seen live: it said "ठीक है जी।" a hundred times over, each one paid for."""
+    monkeypatch.setattr(stand_in, "talker", lambda *_: "ठीक है जी।")
+    made, person = phone(ANSWERS)
+    assert settled(made)
+    assert len(person.lines) <= 5, "the opening, an OK, the second question, an OK and goodbye"
+
+
 def test_a_silent_shop_is_asked_once_and_then_left():
     _, person = phone({})
     assert [line for line, _ in person.lines[1:]] == [prompts.STILL_THERE, prompts.CLOSING]

@@ -29,12 +29,12 @@ def _client() -> AsyncOpenAI:
 
 async def ask_json(system: str, user: str, schema: dict) -> dict:
     """Ask for JSON matching the schema. Tries twice."""
-    for attempt in (1, 2):
+    for attempt, temperature in ((1, 0), (2, 0.5)):  # at 0 again, the same request would fail the same way
         try:
             response = await _client().chat.completions.create(
                 model=MODEL,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                temperature=0,
+                temperature=temperature,
                 max_tokens=900,
                 response_format={
                     "type": "json_schema",
@@ -45,7 +45,8 @@ async def ask_json(system: str, user: str, schema: dict) -> dict:
             answer = json.loads(response.choices[0].message.content or "")
             if missing := set(schema["required"]) - set(answer):
                 raise ValueError(f"left out {missing}")
-            return answer
+            # At times it writes the word "null" where it means nothing.
+            return {name: None if value == "null" else value for name, value in answer.items()}
         except (OpenAIError, ValueError, TypeError) as error:
             logger.warning(f"attempt {attempt} at a JSON answer failed: {error}")
     raise SarvamError("no usable answer")

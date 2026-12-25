@@ -14,7 +14,7 @@ import time
 import wave
 
 from app.call import Call
-from app.prompts import CLOSING
+from app.prompts import CLOSING, charge_question
 
 FAKE_KEYS = {
     "SARVAM_API_KEY": "test",
@@ -25,7 +25,8 @@ FAKE_KEYS = {
 }
 
 PLAN = {
-    "problem": None,
+    "wants": "AC service",
+    "verdict": "shop",
     "request": "1.5 टन AC की सर्विस करवानी है।",
     "details": ["1.5 ton split AC", "at home"],
     "price_ask": "सर्विस का कितना लगेगा",
@@ -36,16 +37,27 @@ PLAN = {
 }
 
 
-def answer(question_id, value, amount, quote, refused=False):
-    return {"question_id": question_id, "value": value, "amount": amount, "quote": quote, "refused": refused}
+def answer(question_id, value, amount, quote, status="other_answer"):
+    status = "no_extra_cost" if amount == 0 else "costs_money" if amount else status
+    return {"question_id": question_id, "quote": quote, "status": status, "value": value, "amount": amount}
 
 
-def condition(label, ask, value, amount, quote):
-    return {"label": label, "ask": ask, "costs_money": True, "value": value, "amount": amount, "quote": quote}
+def condition(label, spoken, value, amount, quote):
+    kind = "no_extra_cost" if amount == 0 else "costs_money"
+    return {
+        "quote": quote, "label": label, "spoken": spoken, "ask": "", "kind": kind, "value": value, "amount": amount
+    }  # fmt: skip
 
 
-def found(answers=(), new_conditions=(), shop_asks=None):
-    return {"answers": list(answers), "new_conditions": list(new_conditions), "shop_asks": shop_asks}
+def found(answers=(), new_conditions=(), shop_asks=None, asks_quote="", known_answer=None):
+    """What the reader reports. Questions it leaves out were not mentioned."""
+    return {
+        "asks_quote": asks_quote,
+        "shop_asks": shop_asks,
+        "known_answer": known_answer,
+        "answers": list(answers),
+        "new_conditions": list(new_conditions),
+    }
 
 
 # (what our caller asks, what the shop replies, what the reader makes of it)
@@ -53,27 +65,29 @@ SCRIPTS = [
     [
         ("सर्विस का कितना लगेगा?", "600 लगेगा, गैस का अलग से।",
          found([answer("price", "₹600", 600, "600 लगेगा")],
-               [condition("Gas refill", "गैस भरने का अलग से लगेगा क्या?", "Extra", None, "गैस का अलग से")])),
-        ("गैस का कितना लगेगा?", "गैस का ढाई हज़ार।", found([answer("gas_refill", "₹2,500 extra", 2500, "गैस का ढाई हज़ार")])),
+               [condition("Gas refill", "गैस रिफिल", "Extra", None, "गैस का अलग से")])),
+        ("गैस रिफिल का कितना लगेगा?", "गैस का ढाई हज़ार।",
+         found([answer("gas_refill", "₹2,500 extra", 2500, "गैस का ढाई हज़ार")])),
         ("कब तक हो जाएगा?", "कल सुबह आ जाएँगे।", found([answer("q1", "Tomorrow morning", None, "कल सुबह")])),
-        ("GST अलग से है क्या?", "GST इसी में है।", found([answer("gst", "Included", 0, "GST इसी में है")])),
+        (charge_question("GST"), "GST इसी में है।", found([answer("gst", "Included", 0, "GST इसी में है")])),
         ("और कोई चार्ज तो नहीं लगेगा?", "नहीं जी, बस इतना ही।", found([answer("other", "None", 0, "नहीं जी, बस इतना ही")])),
     ],
     [
-        ("सर्विस का कितना लगेगा?", "AC किस कंपनी का है?", found(shop_asks="Which company made the AC?")),
+        ("सर्विस का कितना लगेगा?", "AC किस कंपनी का है?",
+         found(shop_asks="Which company made the AC?", asks_quote="AC किस कंपनी का है?")),
         ("जी, बता दिया। कितना लगेगा?", "साढ़े सात सौ रुपये।", found([answer("price", "₹750", 750, "साढ़े सात सौ रुपये")])),
-        ("गैस भरने का अलग से लगेगा क्या?", "नहीं, गैस उसी में शामिल है।",
+        (charge_question("गैस रिफिल"), "नहीं, गैस उसी में शामिल है।",
          found([answer("gas_refill", "Included", 0, "गैस उसी में शामिल है")])),
         ("कब तक हो जाएगा?", "आज शाम को कर देंगे।", found([answer("q1", "This evening", None, "आज शाम को")])),
-        ("GST अलग से है क्या?", "नहीं, GST नहीं लगता।", found([answer("gst", "None", 0, "GST नहीं लगता")])),
+        (charge_question("GST"), "नहीं, GST नहीं लगता।", found([answer("gst", "None", 0, "GST नहीं लगता")])),
         ("और कोई चार्ज तो नहीं लगेगा?", "नहीं नहीं।", found([answer("other", "None", 0, "नहीं नहीं")])),
     ],
     [
         ("सर्विस का कितना लगेगा?", "540 प्लस 18% GST।",
          found([answer("price", "₹540", 540, "540 प्लस 18% GST")],
-               [condition("GST", "GST अलग से है क्या?", "18% extra", None, "18% GST")])),
-        ("गैस भरने का अलग से लगेगा क्या?", "वो तो देखकर ही बता पाएँगे।",
-         found([answer("gas_refill", "Can't say without looking", None, "वो तो देखकर ही बता पाएँगे", True)])),
+               [condition("GST", "GST", "18% extra", None, "18% GST")])),
+        (charge_question("गैस रिफिल"), "वो तो देखकर ही बता पाएँगे।",
+         found([answer("gas_refill", "Can't say without looking", None, "वो तो देखकर ही बता पाएँगे", "refused")])),
         ("कब तक हो जाएगा?", "दो दिन लगेंगे।", found([answer("q1", "In two days", None, "दो दिन लगेंगे")])),
         ("और कोई चार्ज तो नहीं लगेगा?", "नहीं जी।", found([answer("other", "None", 0, "नहीं जी")])),
     ],
@@ -99,8 +113,8 @@ class ScriptedCall(Call):
         self.started = time.time()
         for question, reply, findings in script:
             await self._pause(lambda: self.board.shops[self.shop].asks is None)
-            known = [a["question_id"] for a in findings["answers"]]
-            await self._pause(lambda: all(q in self.board.questions for q in known))
+            known = {a["question_id"] for a in findings["answers"]}
+            await self._pause(lambda: known <= self.board.questions.keys())
             if self._closing:
                 return
             self.talk.append({"who": "caller", "text": question})

@@ -49,7 +49,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from app import prompts
-from app.board import Board, Rejected
+from app.board import Board, Rejected, mend_numbers, subject, tokens
 from app.sarvam import SarvamError, ask_json
 
 TALKER = "sarvam-105b-conversations"
@@ -59,6 +59,7 @@ MAX_CALL_SECS = 180
 IDLE_SECS = 12  # how long the shop may stay silent before we speak up
 REPLY_SECS = 6  # how long our own reply may take before we try again
 MAX_HOLDS = 4  # how many times to ask the shop to wait while the customer types an answer
+MAX_STALLED = 4  # how many replies in a row may settle nothing before we thank them and go
 
 
 def token(room: str, identity: str) -> str:
@@ -72,8 +73,13 @@ def token(room: str, identity: str) -> str:
     )
 
 
+def _rupees(status: str, amount: int | None) -> int | None:
+    """Free only if the reader said so in words. It also writes 0 for "extra, but they didn't say how much"."""
+    return 0 if status == "no_extra_cost" else amount or None
+
+
 class LivePrompt(FrameProcessor):
-    """Rewrites the system message just before each reply, so it always matches the board."""
+    """Just before each reply, matches the system message to the board and mends the numbers we heard."""
 
     def __init__(self, write: Callable[[], str]):
         super().__init__()
@@ -83,6 +89,7 @@ class LivePrompt(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMContextFrame):
             talk = [m for m in frame.context.messages if m.get("role") != "system"]
+            talk = [{**m, "content": mend_numbers(m["content"])} if m.get("role") == "user" else m for m in talk]
             frame.context.set_messages([{"role": "system", "content": self._write()}, *talk])
         await self.push_frame(frame, direction)
 
@@ -205,7 +212,7 @@ class Call:
         self._unread: list[str] = []
         self._jobs: set[asyncio.Task] = set()
         self._closing = self._prompted = self._hanging = self._stuck = False
-        self._holds = 0
+        self._holds = self._stalled = 0
         self.voice = Voice(room, "caller", CALLER_VOICE, TALKER, lambda: prompts.caller(board, shop), speaks_first=True)
         self._listen()
 
@@ -284,6 +291,7 @@ class Call:
             logger.error(f"[{self.shop}] {frame.error}")
 
     async def _read(self, reply: str, clip: bytes = b"") -> None:
+        reply = mend_numbers(reply)
         logger.info(f"[{self.shop}] shop:   {reply}")
         asked = self.said[-1] if self.said else ""
         self.talk.append({"who": "shop", "text": reply})
@@ -292,31 +300,35 @@ class Call:
             self.board.hear(self.shop, reply)
             self.clips.append(clip)
             self._unread.append(reply)
+            was_open = self.board.pending(self.shop)
             try:
                 found = await self._ask_reader("\n".join(self._unread), asked)
             except SarvamError:
                 return  # read again together with the next reply
             self._unread.clear()
-            self._apply(found)
-        if not self.board.pending(self.shop):
+            self._apply(found, asked)
+            if found["shop_asks"] and not found["known_answer"] and not self._closing:
+                self._try(self.board.ask_customer, found["shop_asks"], found["asks_quote"])
+            still_open = self.board.pending(self.shop)
+            going_nowhere = still_open == was_open and not self.board.shops[self.shop].asks
+            self._stalled = self._stalled + 1 if going_nowhere else 0
+        if not still_open or self._stalled >= MAX_STALLED:
             await self._close()
             return
-        column = self.board.shops[self.shop]
-        if found["shop_asks"] and not column.asks and not self._closing:
-            column.asks = found["shop_asks"]
         self._on_change()
         await self._carry_on()
 
     async def _ask_reader(self, reply: str, asked: str) -> dict:
         question = prompts.reader_input(self.board, self.shop, asked, reply)
-        return await ask_json(prompts.READER, question, prompts.READER_SCHEMA)
+        return await ask_json(prompts.READER, question, prompts.reader_schema(self.board, asked))
 
     async def _carry_on(self) -> None:
         """If our last line asked nothing and there is now something to ask, speak up instead of waiting."""
         waiting = self._reading.locked() or self.board.shops[self.shop].asks
         if self._hanging and not waiting and not self._closing and self.board.pending(self.shop):
             self._hanging = False
-            await self._nudge(prompts.QUIET)
+            # Asked by the code, as a talker that thinks it is done would only say so again, for ever.
+            await self._say(prompts.next_question(self.board, self.shop))
 
     async def _speak_up(self) -> None:
         """The line has gone quiet. Say something once, and if that changes nothing, end the call."""
@@ -325,10 +337,8 @@ class Call:
                 return await self.hang_up()
             self._stuck = True
             await self.voice.worker.queue_frames([InterruptionFrame()])  # or a hanging request would block the retry
-            if self.said:
-                await self._nudge(prompts.QUIET)
-            else:
-                await self._say(prompts.opening(self.board))
+            if not self._closing:
+                await self._say(self._next_line())
         elif self.board.shops[self.shop].asks:
             self._holds += 1
             if self._holds > MAX_HOLDS:
@@ -341,6 +351,11 @@ class Call:
             self._prompted = True
             await self._say(prompts.STILL_THERE)
 
+    def _next_line(self) -> str:
+        if not self.said:
+            return prompts.opening(self.board)
+        return prompts.HOLD if self.board.shops[self.shop].asks else prompts.next_question(self.board, self.shop)
+
     async def _say(self, line: str) -> None:
         await self.voice.worker.queue_frames([TTSSpeakFrame(line)])
 
@@ -349,19 +364,54 @@ class Call:
             [LLMMessagesAppendFrame([{"role": "user", "content": note}], run_llm=True)]
         )
 
-    def _apply(self, found: dict) -> None:
+    def _apply(self, found: dict, asked: str) -> None:
         """Write the reader's findings to the board. The board refuses anything the shop didn't say."""
-        for answer in found["answers"]:
-            self._try(self.board.record, answer["question_id"], answer["value"], answer["quote"],
-                      answer["amount"], answer["refused"])  # fmt: skip
+        # The reader at times repeats their own question, or the price, as something new.
+        repeats = {(frozenset(tokens(found["asks_quote"])), None)} | {
+            (frozenset(tokens(a["quote"])), a["amount"]) for a in found["answers"] if a["question_id"] == "price"
+        }
+        # One figure settles one thing, or it would be in the bill twice. So do the words that bring up a charge.
+        figures, brought_up, named_a_charge = set(), [], False
         for item in found["new_conditions"]:
-            kind = "extra" if item["costs_money"] else "info"
-            added = self._try(self.board.add_question, item["label"], item["ask"], item["quote"], kind)
+            if (frozenset(tokens(item["quote"])), item["amount"] or None) in repeats:
+                continue
+            name = prompts.charge_name(item["spoken"])
+            kind, ask = "extra", prompts.charge_question(name)
+            if item["kind"] == "quality":
+                kind, ask = "info", item["ask"]
+            added = self._try(self.board.add_question, item["label"], ask, item["quote"], kind, name)
             if added:
                 question, new = added
                 if new:
                     logger.info(f"[{self.shop}] NEW QUESTION for every live call: {question.label}")
-                self._try(self.board.record, question.id, item["value"], item["quote"], item["amount"])
+                amount = _rupees(item["kind"], item["amount"])
+                self._try(self.board.record, question.id, item["value"], item["quote"], amount)
+                figures.add(amount)
+                brought_up.append(subject(item["quote"]))
+                named_a_charge |= question.kind == "extra"
+
+        # What is still open comes first, so the cost of an extra can't replace the price they gave earlier.
+        still_open = [q.id for q in self.board.pending(self.shop)]
+        place = {name: n for n, name in enumerate(still_open)} | {"other": len(still_open) + 1}
+        asked_if_that_is_all = any(q.id == "other" for q in prompts.listed(self.board, asked))
+        asked_about = subject(asked.split("।")[-1])  # not the price we say back before the question
+        for answer in sorted(found["answers"], key=lambda a: place.get(a["question_id"], len(still_open))):
+            name, status, amount = answer["question_id"], answer["status"], _rupees(answer["status"], answer["amount"])
+            question, about = self.board.questions[name], subject(answer["quote"])
+            if status == "not_mentioned" or (amount and amount in figures):
+                continue
+            if not amount and any(about <= words for words in brought_up):
+                continue
+            named = subject(f"{question.label} {question.spoken}") & (about | asked_about)
+            if amount == 0 and not named and (question.raised_by or asked_if_that_is_all):
+                name = "other"  # "nothing more" doesn't make a charge free that neither side has just named
+            if name == "other" and (named_a_charge or not asked_if_that_is_all):
+                continue  # "anything else?" is still to be asked
+            refused = status == "refused" and not amount  # a figure is not a refusal
+            if self._try(self.board.record, name, answer["value"], answer["quote"], amount, refused):
+                if question.kind != "info":
+                    figures.add(amount)
+                named_a_charge |= question.kind == "extra"
 
     def _try(self, write: Callable, *args):
         try:

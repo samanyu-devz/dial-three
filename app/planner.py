@@ -5,10 +5,22 @@ from app.board import Board, Question
 from app.sarvam import ask_json
 
 # Asked last in every call. It brings out charges nobody mentioned, while the other shops are still on the line.
-OTHER = Question("other", "Other charges", "इसके अलावा और कोई चार्ज तो नहीं लगेगा?")
+OTHER = Question("other", "Other charges", "इसके अलावा और कोई चार्ज तो नहीं लगेगा?", "extra")
 
-# Price and extra charge against the typical figures, when it can be done, and who brings the extra up.
-PRACTICE = [(1.0, 1.0, "tomorrow", True), (1.25, 0, "this evening", False), (0.9, 1.4, "in two days", False)]
+# How the AI shopkeepers differ: their price and extra against the typical ones, how much of the typical extra is
+# already in the price, when it can be done, and who brings the extra up. The second sounds dearest, but its full bill
+# is nearly always the lowest.
+PRACTICE = [
+    (1.0, 1.0, 0, "tomorrow", True),
+    (1.0, 0, 0.5, "this evening", False),
+    (0.9, 1.4, 0, "in two days", False),
+]
+
+TURNED_AWAY = {
+    "not_for_shops": "That isn't something a shop could give a price for. Try a repair, a service or something to buy.",
+    "unclear": "We couldn't tell what you need. Say what it is, and any detail a shop would ask, such as the model.",
+    "not_allowed": "We can't ask shops about that.",
+}
 
 
 class NotAnEnquiry(ValueError):
@@ -17,8 +29,8 @@ class NotAnEnquiry(ValueError):
 
 async def plan(text: str) -> dict:
     found = await ask_json(prompts.PLANNER, text, prompts.PLANNER_SCHEMA)
-    if found["problem"]:
-        raise NotAnEnquiry(found["problem"])
+    if found["verdict"] in TURNED_AWAY:
+        raise NotAnEnquiry(TURNED_AWAY[found["verdict"]])
     return found
 
 
@@ -30,14 +42,12 @@ def make_board(plan: dict, shops: list[str]) -> Board:
 
 
 def practice_facts(plan: dict, seat: int) -> str:
-    price, extra, when, brings_it_up = PRACTICE[seat]
-    return prompts.practice_facts(
-        _round(plan["typical_price"] * price),
-        plan["typical_extra"],
-        _round(plan["typical_extra_price"] * extra),
-        when,
-        brings_it_up,
-    )
+    price, extra, inside, when, brings_it_up = PRACTICE[seat]
+    usual = max(plan["typical_price"], 50)
+    name, cost = plan["typical_extra"], plan["typical_extra_price"]
+    if cost <= 0 or name.strip().lower() in ("", "none"):
+        name, cost = "Home delivery", max(usual // 10, 20)
+    return prompts.practice_facts(_round(usual * price + cost * inside), name, _round(cost * extra), when, brings_it_up)
 
 
 def _question(ask: str) -> str:

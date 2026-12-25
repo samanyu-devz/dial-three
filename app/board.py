@@ -16,7 +16,11 @@ MULTIPLIERS = {
 WHOLE = {"डेढ": 1.5, "dedh": 1.5, "ढाई": 2.5, "dhai": 2.5}
 OFFSET = {"सवा": 0.25, "sava": 0.25, "साढे": 0.5, "sadhe": 0.5, "पौने": -0.25, "paune": -0.25}
 PERCENT = {"%", "percent", "प्रतिशत", "परसेंट", "फीसदी"}
-FILLER = {"charge", "charges", "extra", "alag", "included", "cost", "price", "rate", "ka", "ki", "ke", "kitna"}
+# Words that say something costs money, but not what.
+FILLER = {
+    "charge", "charges", "extra", "alag", "included", "cost", "price", "rate", "fee", "ka", "ki", "ke", "kitna",
+    "चार्ज", "चार्जेज", "फीस", "रेट", "पैसा", "पैसे", "खर्चा", "एक्स्ट्रा", "अलग", "से", "का", "की", "के", "और", "भी",
+}  # fmt: skip
 
 
 def tokens(text: str) -> list[str]:
@@ -26,6 +30,11 @@ def tokens(text: str) -> list[str]:
     text = re.sub(r"(?<=\d),(?=\d)", "", text)
     text = re.sub(r"(?<=\d)(?=[^\W\d])", " ", text)
     return re.findall(r"\d+(?:\.\d+)?|[^\s\d.,;:!?।₹\"'()/\-–—]+", text)
+
+
+def subject(text: str) -> set[str]:
+    """The words that say which charge is meant: {"गैस"} for "और गैस का चार्ज अलग से"."""
+    return set(tokens(text)) - FILLER
 
 
 HINDI_1_TO_99 = """
@@ -82,6 +91,19 @@ def amounts(text: str) -> set[int]:
     return {int(n) for n in found if n > 0 and n == int(n)}
 
 
+def mend_numbers(text: str) -> str:
+    """The speech recognition writes "सवा दो सौ" (225) as "सवा 200", and at times "साढ़े चौदह सौ" (1450) as "साढ़े 1450"."""
+
+    def mend(match: re.Match) -> str:
+        number = int(match[2].replace(",", ""))
+        if number < 100:  # a time, or a hundred or thousand still to come: "साढ़े 5 बजे", "साढ़े 5 हज़ार"
+            return match[0]
+        unit = max((unit for unit in MULTIPLIERS.values() if number % unit == 0), default=0)  # 0: worked out already
+        return str(round(number + OFFSET[tokens(match[1])[0]] * unit))
+
+    return re.sub(r"(सवा|साढ़े|पौने)\s+₹?(\d[\d,]*)", mend, unicodedata.normalize("NFC", text))
+
+
 @dataclass
 class Question:
     id: str
@@ -89,6 +111,7 @@ class Question:
     ask: str
     kind: str = "info"  # price: the base quote. extra: may add to it. info: never changes the total.
     raised_by: str | None = None
+    spoken: str = ""  # what a charge is called in Hindi, for asking how much it is
 
 
 @dataclass
@@ -133,6 +156,8 @@ class Board:
         question = self.questions.get(question_id)
         if question is None:
             raise Rejected(f"unknown question {question_id!r}")
+        if refused and not self._open(shop, question):
+            raise Rejected("they had already answered this")
         self.shops[shop].unclear.add(question_id)  # until everything below passes
         turn = self._turn_of(shop, quote)
         said = self.shops[shop].heard[turn]
@@ -151,12 +176,13 @@ class Board:
         self.shops[shop].unclear.discard(question_id)
         return answer
 
-    def add_question(self, shop: str, label: str, ask: str, quote: str, kind: str = "extra") -> tuple[Question, bool]:
+    def add_question(self, shop: str, label: str, ask: str, quote: str,
+                     kind: str = "extra", spoken: str = "") -> tuple[Question, bool]:  # fmt: skip
         """Add something a shop brought up. Returns the question and whether it is new."""
         self._turn_of(shop, quote)
-        words = set(tokens(label)) - FILLER
+        words = subject(label)
         for question in self.questions.values():
-            known = set(tokens(question.label)) - FILLER
+            known = subject(question.label)
             if words and known and (words <= known or known <= words):
                 return question, False
         slug = "_".join(sorted(words)) or "_".join(tokens(label))
@@ -164,9 +190,14 @@ class Board:
             raise Rejected("a question needs a label")
         if slug in self.questions:
             return self.questions[slug], False
-        question = Question(slug, label, ask, "info" if kind == "info" else "extra", raised_by=shop)
+        question = Question(slug, label, ask, "info" if kind == "info" else "extra", shop, spoken)
         self.questions[slug] = question
         return question, True
+
+    def ask_customer(self, shop: str, question: str, quote: str) -> None:
+        """Keep something the shop wants to know, unless they are already waiting for another answer."""
+        self._turn_of(shop, quote)
+        self.shops[shop].asks = self.shops[shop].asks or question
 
     def pending(self, shop: str) -> list[Question]:
         """What this shop still has to tell us: the price, then what a shop brought up, then the rest.

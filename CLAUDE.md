@@ -14,12 +14,13 @@ uv venv --python 3.12 && uv pip install -r requirements.txt    # first time; the
 .venv/Scripts/python -m tests.stand_in              # the real app and calls, with Sarvam and LiveKit faked, no keys
 .venv/Scripts/python -m pytest                      # offline, no keys, two to three minutes
 .venv/Scripts/python -m pytest tests/test_call.py::test_an_invented_price_is_refused_and_asked_again
+.venv/Scripts/python -m tests.reading 2             # 60 typical replies through the real reader, twice over
 .venv/Scripts/python -m tests.practice 1            # one live session (two calls); no number runs all five
 .venv/Scripts/python -m tests.record                # saves one live session for /#recording; the app must be running
 uvx ruff check && uvx ruff format
 ```
 
-`tests.practice` and `tests.record` make real calls and spend Sarvam credits, so don't run them unless asked. The first prints four scores with their pass marks. On Windows, run Python with `-X utf8` when printing Hindi.
+`tests.reading`, `tests.practice` and `tests.record` use the real models and spend Sarvam credits, so don't run them unless asked. `tests.practice` prints four scores with their pass marks. On Windows, run Python with `-X utf8` when printing Hindi.
 
 ## How a request flows
 
@@ -34,10 +35,23 @@ Sarvam's conversational model is less reliable at calling tools in Hindi, so it 
 
 They run in parallel, so the talker is always one reply behind the board. Code that looks redundant in `Call` covers the gaps this leaves:
 
-- `_carry_on` speaks up when our last line asked nothing but a question is now open. It detects this by looking for `?`, so every question the AI asks must end with one.
+- `_carry_on` speaks up when our last line asked nothing but a question is now open. It says `prompts.next_question` itself, because a talker that thinks it is done only repeats "ठीक है जी।". It detects this by looking for `?`, so every question the AI asks must end with one.
 - `_unread` holds replies the reader failed on and reads them with the next one.
 - `Shop.unclear` makes the talker ask again when the board rejected an answer.
 - `_watch` notices a quiet line, and `Ear.our_turn` says who owes the next words. If we do, a request has failed or is hanging: it is dropped, tried once more, then the call ends. If the shop does, it is asked to hold, asked if it's there, or thanked and left.
+
+## What the real models get wrong
+
+All of this was seen in live tests, and `_apply` and the prompts are written around it. After changing a prompt, run `tests.reading`: a change that fixes one reply often breaks another.
+
+- Describe JSON fields in the prompt in exactly the schema's order. In any other order the model can fill its answer with blank lines until it runs out.
+- `status` words describe the reply, and `not_mentioned` is one of them. If the word the model wants isn't on offer, it picks a wrong one.
+- It writes `amount: 0` for "extra, but no figure", so only `no_extra_cost` means free.
+- It files the same words twice, or under the wrong question. So one figure settles one question, open ones first, and words that raise a charge settle nothing else.
+- It reads "nothing else" as making a known charge free, which once made the wrong shop cheapest. A charge is free only if our question or their words name it.
+- `OTHER` is listed for the reader only when we've just asked it. Otherwise new charges get filed there and the other shops never hear of them.
+- Saaras writes "सवा दो सौ" (225) as "सवा 200". `mend_numbers` repairs that before either model reads it.
+- A misheard figure can't be caught in code, so the talker says each price back for the shop to correct.
 
 ## The board decides, not the models
 
@@ -47,7 +61,8 @@ They run in parallel, so the talker is always one reply behind the board. Code t
 - `pending` lists the price first, then whatever a shop brought up, then the rest, and the talker asks in that order. That is why a new charge is the next thing the other shops are asked.
 - `Question.kind` sets the arithmetic: `price` is the base, `extra` adds rupees or a percentage of the whole bill, `info` never changes the total.
 - An extra with no known cost keeps its question open and stops the shop being ranked cheapest. "Won't say" is a normal, final answer.
-- Code ends a call when `pending(shop)` is empty. A question nobody can settle keeps the shop on the line until `MAX_CALL_SECS`.
+- `OTHER` ("any other charge?") is an `extra` too, so no shop is called cheapest before answering it.
+- Code ends a call when `pending(shop)` is empty, or after `MAX_STALLED` replies in a row that settle nothing.
 - `Call.clips` is indexed by the board's turn numbers, so both must grow together.
 
 ## Promises to keep

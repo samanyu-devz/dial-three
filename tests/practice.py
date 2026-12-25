@@ -22,6 +22,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from app.board import Board, Question, amounts
 from app.call import Call, PracticeShop
+from app.planner import OTHER
 from app.prompts import practice_facts
 
 VOICES = {"A": "mani_hi_conversational", "B": "tarun_hi_conversational"}
@@ -65,16 +66,17 @@ SESSIONS = [
 async def play(number: int, plan: Session) -> dict:
     board = Board(
         plan.request, plan.details,
-        [Question("price", "Price", plan.ask, "price"), Question("when", "When", "कब तक हो जाएगा?")],
+        [Question("price", "Price", plan.ask, "price"), Question("when", "When", "कब तक हो जाएगा?"), OTHER],
         list(VOICES),
     )  # fmt: skip
     runner = WorkerRunner(handle_sigint=False)
-    calls = []
+    calls, shopkeepers = [], []
     for shop, voice in VOICES.items():
         room = f"practice-{uuid.uuid4().hex[:10]}"
         calls.append(Call(board, shop, room))
         await calls[-1].start(runner)
-        await PracticeShop(room, plan.facts[shop], voice).start(runner)
+        shopkeepers.append(PracticeShop(room, plan.facts[shop], voice))
+        await shopkeepers[-1].start(runner)
     started = time.monotonic()
     try:
         await asyncio.wait_for(runner.run(), timeout=240)
@@ -83,7 +85,7 @@ async def play(number: int, plan: Session) -> dict:
 
     raised = [q for q in board.questions.values() if q.raised_by]
     result = {"session": number, "seconds": round(time.monotonic() - started), "board": board.snapshot(), "calls": []}
-    for call in calls:
+    for call, shopkeeper in zip(calls, shopkeepers, strict=True):
         shop = board.shops[call.shop]
         price = shop.answers.get("price")
         extras = [a.amount for q in raised if q.kind == "extra" and (a := shop.answers.get(q.id))]
@@ -100,6 +102,9 @@ async def play(number: int, plan: Session) -> dict:
             "delays": [round(d, 2) for d in call.delays],
             "caller": call.said,
             "shopkeeper": shop.heard,
+            "shopkeeper_really_said": [
+                m["content"] for m in shopkeeper.voice.assistant.context.messages if m["role"] == "assistant"
+            ],
         })  # fmt: skip
     return result
 
