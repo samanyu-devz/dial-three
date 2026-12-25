@@ -70,7 +70,7 @@ def test_hello_does_not_cut_off_the_line_that_says_we_are_an_ai():
     assert all(len(clip) < 32000 * 4 for clip in made.clips), "the hello is not part of the first answer"
 
 
-@pytest.mark.parametrize("service, times", [("talker", 3), ("voice", 1), ("reader", 2), ("ears", 1)])
+@pytest.mark.parametrize("service, times", [("talker", 3), ("hang", 1), ("voice", 1), ("reader", 2), ("ears", 1)])
 def test_a_failed_service_does_not_leave_the_line_dead(service, times):
     faults[service] = times
     made, person = phone(ANSWERS)

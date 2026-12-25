@@ -320,14 +320,15 @@ class Call:
 
     async def _speak_up(self) -> None:
         """The line has gone quiet. Say something once, and if that changes nothing, end the call."""
-        if self.voice.ear.our_turn:  # our reply never came, so a request to Sarvam must have failed
+        if self.voice.ear.our_turn:  # our reply never came, so a request to Sarvam has failed or is hanging
             if self._stuck:
-                await self.hang_up()
-            elif self.said:
+                return await self.hang_up()
+            self._stuck = True
+            await self.voice.worker.queue_frames([InterruptionFrame()])  # or a hanging request would block the retry
+            if self.said:
                 await self._nudge(prompts.QUIET)
             else:
                 await self._say(prompts.opening(self.board))
-            self._stuck = True
         elif self.board.shops[self.shop].asks:
             self._holds += 1
             if self._holds > MAX_HOLDS:

@@ -39,7 +39,7 @@ SILENCE = 0.5  # seconds of quiet that end a reply
 LINES: dict[int, str] = {}
 MEANING: dict[str, dict] = {}  # what each shopkeeper's line settles, for the reader to find
 ASKS: dict[str, str] = {}  # lines in which the shopkeeper asks the customer something
-faults: Counter[str] = Counter()  # how many times each should fail: "talker", "reader", "voice", "ears"
+faults: Counter[str] = Counter()  # how often each should fail: "talker", "reader", "voice", "ears", "hang"
 deleted: list[str] = []
 _count = itertools.count()
 
@@ -221,6 +221,10 @@ async def think(request: Request):
     await asyncio.sleep(THINK)
     if failing("talker" if body.get("stream") else "reader"):
         return Response(status_code=500)
+    while body.get("stream") and faults["hang"] > 0:  # takes the talker's request and never answers
+        if await request.is_disconnected():
+            faults["hang"] -= 1
+        await asyncio.sleep(0.05)
     if not body.get("stream"):
         reply = PLAN if system == prompts.PLANNER else reader(last)
         return completion("message", json.dumps(reply, ensure_ascii=False))
