@@ -1,0 +1,22 @@
+name: test
+on: push
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t dial-three .
+      - name: It starts and serves the page
+        run: |
+          docker run -d --name app -p 8000:8000 -e SARVAM_API_KEY=x -e LIVEKIT_URL=wss://x -e LIVEKIT_API_KEY=x -e LIVEKIT_API_SECRET=x dial-three
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8000/ | grep -q "Dial Three" || (docker logs app; exit 1)

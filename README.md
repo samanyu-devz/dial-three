@@ -6,7 +6,7 @@ Many local shops in India don't publish prices, so finding one means phoning sev
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too. You compare full prices, not opening prices.
 
-> Status, 25 December 2026: built and tested with written-out calls. Not yet tested with live speech.
+> Status, 25 December 2026: whole calls run and pass their tests against a stand-in for Sarvam and LiveKit. Not yet tested with live speech.
 
 ## What you see
 
@@ -18,9 +18,18 @@ The part that needs three calls at once: when one shop mentions a charge you did
 
 ## Rules the caller follows
 
-It says it is an AI and that the call is recorded in its first line. It never bargains, books or agrees to anything, and never mentions other shops.
+It says it is an AI and that the call is recorded in its first line, and talking over that line doesn't cut it off. It never bargains, books or agrees to anything, and never mentions other shops.
 
 Some rules don't depend on the AI behaving. An answer is stored only if the shop's own words contain it, and a price only if that figure was spoken. Otherwise the shop is asked to say it again.
+
+## What it uses from Sarvam
+
+| Product | What it does here |
+|---|---|
+| Saaras v4 | Hears every call as it happens, and spoken requests |
+| Sarvam 105B | Plans the questions, holds the conversation, and reads each reply |
+| Bulbul v4 Flash | Speaks |
+| Token Factory (Gemma 4) | Plays the AI shopkeepers |
 
 ## How it works
 
@@ -34,6 +43,8 @@ Some rules don't depend on the AI behaving. An answer is stored only if the shop
 ```
 
 Two models work on every reply. The talker answers straight away and never touches the table. The reader works out what the reply settled, and the board checks it against the transcript. The talker's instructions are rewritten from the board before each reply, which is how a question from one call reaches the others.
+
+If a request to Sarvam fails or never comes back, the call notices the silence and tries once more. If that fails too, it hangs up rather than leave someone listening to nothing.
 
 | File | Job |
 |---|---|
@@ -59,21 +70,34 @@ Open http://localhost:8000. Phones need an https address: start a tunnel to port
 
 To look around without any keys, `python -m tests.scripted` runs the real pages and table with written-out calls.
 
+### Put it online
+
+```
+docker build -t dial-three .
+docker run -p 8000:8000 --env-file .env dial-three
+```
+
+Any host that keeps one container running will do. It has to be a single process, because live calls are held in its memory. In a test on a laptop, six calls at once used about 1.3 processor cores and 320 MB.
+
+`python -m tests.record` saves one session with AI shopkeepers into `web/recording/`. The page plays it at `/#recording`, and the `web` folder works by itself on any plain file host, so there is something to see even when live calls aren't running.
+
 ## Test it
 
 ```
-python -m pytest            # no keys needed
+python -m pytest            # two to three minutes, no keys needed
 python -m tests.practice    # ten real calls with AI shopkeepers. Uses Sarvam credits
 ```
 
-The second one scores right prices, questions that crossed between calls, reply delay and invented prices.
+The first one includes whole calls through the real audio pipelines, with Sarvam and LiveKit played by `tests/stand_in.py`: a hello over the first line, a silent shop, a question for the customer, and each service failing. The second scores right prices, questions that crossed between calls, reply delay and invented prices.
 
 ## Privacy
 
-Recordings and transcripts are held in memory only and dropped an hour after the request. Conversations aren't logged unless `LOG_LEVEL` is lowered for testing. `tests.practice` saves its AI-only conversations in `reports/`, which is not committed.
+Recordings and transcripts are held in memory only and dropped an hour after the request. Conversations aren't logged unless `LOG_LEVEL` is lowered for testing. Visitors' network addresses are kept in memory for a day, to share out the demo's daily limit.
+
+`tests.practice` and `tests.record` save conversations between AIs only. Neither folder is committed.
 
 ## Limits
 
-Hindi and Hinglish only. Calls go through a browser link, not a phone number. The demo allows six live calls at once and 60 requests a day (`REQUESTS_PER_DAY`).
+Hindi and Hinglish only. Calls go through a browser link, not a phone number. The demo allows six live calls at once and 30 requests a day (`REQUESTS_PER_DAY`), at most a quarter of them from one visitor.
 
 Built for the Sarvam Year-End Hackathon 2026.

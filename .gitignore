@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# Private drafts
+notes/
+
 # Recordings and call transcripts
 clips/
 reports/

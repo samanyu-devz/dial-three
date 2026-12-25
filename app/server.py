@@ -63,8 +63,9 @@ class Allowance:
         self._used.append((time.time(), visitor))
 
 
-requests_allowed = Allowance(int(os.getenv("REQUESTS_PER_DAY", "60")))
-voice_notes_allowed = Allowance(int(os.getenv("REQUESTS_PER_DAY", "60")) * 2)
+REQUESTS_PER_DAY = int(os.getenv("REQUESTS_PER_DAY", "30"))
+requests_allowed = Allowance(REQUESTS_PER_DAY)
+voice_notes_allowed = Allowance(REQUESTS_PER_DAY * 2)
 
 
 @dataclass

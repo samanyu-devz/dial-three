@@ -423,7 +423,7 @@ class Call:
 class PracticeShop:
     """An AI shopkeeper for testing, and for anyone trying the demo alone. Always labelled as AI."""
 
-    MODEL = "gemma4"  # hosted by Sarvam under a separate rate limit from the 105B models
+    MODEL = "gemma4"  # from Sarvam's Token Factory, so it doesn't use up the 105B models' rate limit
 
     def __init__(self, room: str, facts: str, voice: str):
         self.voice = Voice(room, "practice-shop", voice, self.MODEL, lambda: prompts.practice_shop(facts))
