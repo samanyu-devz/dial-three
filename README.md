@@ -6,7 +6,7 @@ Many local shops in India don't publish prices, so finding one means phoning sev
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too. You compare full prices, not opening prices.
 
-> Status, 25 December 2026: in the latest ten test calls with AI shopkeepers, using Sarvam's real speech and models, every price and extra charge came out right, replies took about 1.6 seconds, and no figure was invented. Both ends of those calls ran on one computer. Calls through LiveKit, and with a person answering, are still to be tested.
+> Status, 26 December 2026: in ten test calls through LiveKit with AI shopkeepers, every price and extra charge came out right, replies took about 1.5 seconds, and no figure was invented. The page a shopkeeper opens also worked, with recorded speech in place of a microphone. A person speaking, and a phone, are still to be tested.
 
 ## What you see
 

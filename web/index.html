@@ -273,7 +273,7 @@
       <p id="because"></p>
       <p id="recorded" hidden></p>
       <div id="invite">
-        <p>Scan a code with a phone to answer as that shop. No phones around? AI shopkeepers can pick up.</p>
+        <p><span id="how"></span> No one around? AI shopkeepers can pick up.</p>
         <button id="practice"></button>
       </div>
       <p class="problem" id="trouble" role="alert"></p>
@@ -517,6 +517,7 @@ function draw() {
   $('verdict').textContent = together(headline)
   $('because').textContent = together(because)
   $('invite').hidden = !shops.some((shop) => shop.state === 'ringing')
+  $('how').textContent = `${onlyHere() ? 'Open a new tab' : 'Scan a code with a phone'} to answer as that shop.`
   $('practice').textContent = shops.every((shop) => shop.state === 'ringing') ? 'Let AI shopkeepers answer' : 'Let AI answer the rest'
   $('hint').hidden = !shops.some((shop) => shop.total !== null)
   $('live').hidden = over
@@ -569,7 +570,7 @@ function draw() {
     if (known && !known.has(question.id)) {
       row.classList.add('new')
       setTimeout(() => row.classList.remove('new'), 2500)
-      news.push(`${raised} mentioned ${inSentence(question.label)}. ${asking ? `Asking ${asking} too.` : ''}`)
+      news.push(`${mention(question)} ${asking ? `Asking ${asking} too.` : ''}`)
     }
   }
   known = new Set(questions.map((question) => question.id))
@@ -595,6 +596,13 @@ const say = ({ who, text }) => el('p', { className: who === 'caller' ? 'say ours
 const stillToAsk = ({ id, raised_by }) => state.shops.flatMap((shop, n) =>
   (raised_by && shop.name !== raised_by && shop.state !== 'ringing' && shop.cells[id].state === 'asking' ? [n] : []))
 
+/** "Shop 1 mentioned a gas refill charge.", unless they brought it up to say it is free. */
+function mention({ id, label, kind, raised_by }) {
+  const thing = inSentence(label)
+  const costs = kind === 'extra' && state.shops.find((shop) => shop.name === raised_by).cells[id].amount !== 0
+  return `${raised_by} mentioned ${costs ? `${/^[aeiou]/i.test(thing) ? 'an' : 'a'} ${thing.replace(/ charge$/, '')} charge` : thing}.`
+}
+
 const firstPrice = (shop) => shop.cells[state.questions.find((question) => question.kind === 'price').id].amount
 
 /** Every shop at the lowest full price, as two can charge the same. */
@@ -612,7 +620,7 @@ function verdict() {
   const are = winners.length > 1 ? 'are' : 'is'
   if (shops.some((shop) => shop.live)) {
     const crossing = questions.findLast((question) => stillToAsk(question).length)
-    if (crossing) return [`${crossing.raised_by} mentioned ${inSentence(crossing.label)}. Asking ${list(stillToAsk(crossing).map((n) => shops[n].name))} too.`, '']
+    if (crossing) return [`${mention(crossing)} Asking ${list(stillToAsk(crossing).map((n) => shops[n].name))} too.`, '']
     if (best) return [`${names} ${are} cheapest so far, at ${rupees(best.total)}.`, '']
     const talking = shops.filter((shop) => shop.live && shop.state !== 'ringing')
     if (talking.length) return [talking.length === 3 ? 'Talking to all three shops.' : `Talking to ${list(talking.map((shop) => shop.name))}.`, '']
@@ -661,7 +669,7 @@ function cell(question, shop, n, cord) {
     return [line(el('span', { className: 'quiet', textContent: question.raised_by ? 'Asking next' : 'Not yet' }))]
   }
   if (answer === 'not_asked') return [line(el('span', { className: 'quiet', textContent: 'Not asked' }))]
-  let words = value
+  let words = value?.replace(/^./, (letter) => letter.toUpperCase())
   if (answer === 'wont_say') words = 'Wouldn’t say'
   else if (question.kind !== 'info' && amount) words = rupees(amount)
   else if (question.kind === 'extra') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Costs extra'
@@ -672,6 +680,8 @@ function cell(question, shop, n, cord) {
   return [line(button), heard]
 }
 
+const onlyHere = () => !state.public_url && ['localhost', '127.0.0.1'].includes(location.hostname) // a phone can't open this address
+
 function invitation(shop, n) {
   const link = `${state.public_url || location.origin}/s/${shop.link}`
   const copy = el('button', { textContent: 'Copy link' })
@@ -680,10 +690,9 @@ function invitation(shop, n) {
   }
   const skip = el('button', { textContent: 'Skip' })
   skip.onclick = () => act(`${url}/shops/${n}/skip`)
-  const local = !state.public_url && ['localhost', '127.0.0.1'].includes(location.hostname) // a phone can't open this address
   return [
-    ...(local ? [] : [el('img', { className: 'qr', src: `${url}/shops/${n}/qr`, alt: `Code to answer as ${shop.name}` })]),
-    el('div', { className: 'do' }, ...(local ? [el('a', { className: 'button', href: link, target: '_blank', textContent: 'Answer in a new tab' })] : [copy]), skip),
+    ...(onlyHere() ? [] : [el('img', { className: 'qr', src: `${url}/shops/${n}/qr`, alt: `Code to answer as ${shop.name}` })]),
+    el('div', { className: 'do' }, ...(onlyHere() ? [el('a', { className: 'button', href: link, target: '_blank', textContent: 'Answer in a new tab' })] : [copy]), skip),
   ]
 }
 

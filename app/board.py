@@ -190,6 +190,7 @@ class Board:
             raise Rejected("a question needs a label")
         if slug in self.questions:
             return self.questions[slug], False
+        label = " ".join(word for word in label.split() if word.lower() not in FILLER) or label  # "Gas charge" is "Gas"
         question = Question(slug, label, ask, "info" if kind == "info" else "extra", shop, spoken)
         self.questions[slug] = question
         return question, True

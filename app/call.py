@@ -6,6 +6,7 @@ The reader works out what the shop's last reply settled, and the board checks it
 
 import asyncio
 import io
+import logging
 import os
 import time
 import wave
@@ -51,6 +52,9 @@ from pipecat.workers.runner import WorkerRunner
 from app import prompts
 from app.board import Board, Rejected, mend_numbers, subject, tokens
 from app.sarvam import SarvamError, ask_json
+
+# LiveKit's native library prints about 65 harmless lines a call, some of them marked as errors.
+logging.getLogger("livekit").addFilter(lambda line: not line.getMessage().startswith(("libwebrtc", "livekit_ffi")))
 
 TALKER = "sarvam-105b-conversations"
 CALLER_VOICE = "aparna_hi_customer"

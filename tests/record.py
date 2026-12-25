@@ -38,7 +38,9 @@ def follow(http: httpx.Client, url: str) -> list[tuple[int, dict]]:
 def main(text: str) -> None:
     with httpx.Client(base_url=SITE, timeout=60) as http:
         made = http.post("/api/requests", json={"text": text, "shops": ["Shop 1", "Shop 2", "Shop 3"]})
-        url = f"/api/requests/{made.raise_for_status().json()['id']}"
+        request = made.raise_for_status().json()["id"]
+        print(f"Watch it at {SITE}/#{request}", flush=True)
+        url = f"/api/requests/{request}"
         for n in range(3):
             http.post(f"{url}/shops/{n}/practice").raise_for_status()
         states = follow(http, url)

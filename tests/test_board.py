@@ -90,7 +90,7 @@ def test_new_condition_is_asked_next_and_only_in_live_calls(board):
     board.finish("C")
     board.hear("A", "गैस का अलग लगेगा")
     question, new = board.add_question("A", "Gas charge", "Gas included hai ya alag?", "गैस का अलग लगेगा")
-    assert new and question.raised_by == "A"
+    assert new and question.raised_by == "A" and question.label == "Gas"
     assert [q.id for q in board.pending("B")] == ["price", question.id, "when"]
     assert board.pending("C") == []
     assert board.snapshot()["shops"][2]["cells"][question.id] == {"state": "not_asked"}
