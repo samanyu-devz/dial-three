@@ -2,7 +2,7 @@
 
 One question. Three shops. One clear answer.
 
-Many local shops in India don't publish prices, so finding one means phoning several and asking the same thing each time. Dial Three makes those calls for you: three at once, each in Hindi or Tamil, with every answer in one table in English.
+Many local shops in India don't publish prices, so finding one means phoning several and asking the same thing each time. Dial Three makes those calls for you: three at once, in Hindi and Tamil (More languages coming soon..), with every answer in one table.
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too, each in its own language. You compare full prices, not opening prices.
 
