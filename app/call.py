@@ -10,9 +10,8 @@ import logging
 import os
 import time
 import wave
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import timedelta
-from functools import partial
 
 from livekit import api
 from loguru import logger
@@ -50,19 +49,19 @@ from pipecat.transcriptions.language import Language
 from pipecat.transports.livekit.transport import LiveKitParams, LiveKitTransport
 from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
 from pipecat.turns.user_start import BaseUserTurnStartStrategy
-from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
+from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy, TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from app import prompts
 from app.board import Board, Rejected, days, depends, mend_numbers, subject, tokens
-from app.sarvam import SarvamError, ask_json, decide
+from app.languages import HINDI, SPEECH
+from app.sarvam import SarvamError, ask_json, decide, translate
 
 # LiveKit's native library prints about 65 harmless lines a call, some of them marked as errors.
 logging.getLogger("livekit").addFilter(lambda line: not line.getMessage().startswith(("libwebrtc", "livekit_ffi")))
 
 TALKER = "sarvam-105b-conversations"
-CALLER_VOICE = "aparna_hi_customer"
 CONNECT_SECS = 25
 MAX_CALL_SECS = 180
 IDLE_SECS = 12  # how long the shop may stay silent before we speak up
@@ -71,10 +70,15 @@ MAX_HOLDS = 4  # how many times to ask the shop to wait while the customer types
 MAX_STALLED = 4  # how many replies in a row may settle nothing before we thank them and go
 PAUSE_MS = 600  # how long they must be silent before their reply counts as over, if it sounds finished
 LONG_PAUSE_SECS = 2  # and if it doesn't: "आज शाम को, मतलब ..."
+ANY_PAUSE_SECS = 0.8  # and in a language Smart Turn doesn't know, after the 0.2 it takes to notice they stopped
+TRANSLATE_SECS = 1.5  # how long the talker waits to have their reply translated
 LETTERS_A_SEC = 13  # how fast our voice speaks
 
 # What people say while they listen. It doesn't mean they want us to stop.
-NODS = set(tokens("हाँ जी हाँजी अच्छा ठीक है ओके ok okay सही हम्म हूँ हैलो hello नमस्ते बोलिए बोलो बताइए बताओ"))
+NODS = set(tokens(
+    "हाँ जी हाँजी अच्छा ठीक है ओके ok okay सही हम्म हूँ हैलो hello नमस्ते बोलिए बोलो बताइए बताओ "
+    "ஆமா ஆமாம் ஆமாங்க சரி சரிங்க ம் ம்ம் ஓகே ஓகேங்க ஹலோ வணக்கம் சொல்லு சொல்லுங்க அப்படியா"
+))  # fmt: skip
 
 
 def token(room: str, identity: str) -> str:
@@ -127,17 +131,17 @@ class LivePrompt(FrameProcessor):
     If there is nothing to write, the model has nothing to add, so the line is only acknowledged.
     """
 
-    def __init__(self, write: Callable[[list[dict]], str]):
+    def __init__(self, write: Callable[[list[dict]], Awaitable[str]], ok: str):
         super().__init__()
-        self._write = write
+        self._write, self._ok = write, ok
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMContextFrame):
             talk = [m for m in frame.context.messages if m.get("role") != "system"]
             talk = [{**m, "content": mend_numbers(m["content"])} if m.get("role") == "user" else m for m in talk]
-            if not (system := self._write(talk)):
-                return await self.push_frame(TTSSpeakFrame(prompts.OK), direction)
+            if not (system := await self._write(talk)):
+                return await self.push_frame(TTSSpeakFrame(self._ok), direction)
             frame.context.set_messages([{"role": "system", "content": system}, *talk])
         await self.push_frame(frame, direction)
 
@@ -201,7 +205,8 @@ class Voice:
         identity: str,
         voice: str,
         model: str,
-        system: Callable[[list[dict]], str],  # given the talk so far
+        system: Callable[[list[dict]], Awaitable[str]],  # given the talk so far
+        language: str,
         speaks_first: bool = False,
     ):
         key = os.environ["SARVAM_API_KEY"]
@@ -215,7 +220,12 @@ class Voice:
         stt = SarvamRealtimeSTTService(
             api_key=key,
             settings=SarvamRealtimeSTTService.Settings(
-                model="saaras:v4", language=Language.HI_IN, stream_type="fast", silence_duration_ms=PAUSE_MS
+                model="saaras:v4",
+                language=Language(language),
+                # Tamil has one letter for k and g, so "gas" and "case" look the same unless English stays English.
+                mode="transcribe" if language == HINDI else "codemix",
+                stream_type="fast",
+                silence_duration_ms=PAUSE_MS,
             ),
         )
         llm = SarvamLLMService(
@@ -223,18 +233,20 @@ class Voice:
         )
         tts = SarvamTTSService(
             api_key=key,
-            settings=SarvamTTSService.Settings(model="bulbul:v4-flash", voice=voice, language=Language.HI_IN),
+            settings=SarvamTTSService.Settings(model="bulbul:v4-flash", voice=voice, language=Language(language)),
         )
-        whole = LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=LONG_PAUSE_SECS))
+        if SPEECH[language].knows_pauses:
+            # A model listens for whether their sentence sounds finished, and Saaras for the silence after it.
+            whole = LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=LONG_PAUSE_SECS))
+            stop = TurnAnalyzerUserTurnStopStrategy(turn_analyzer=whole)
+        else:
+            stop = SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=ANY_PAUSE_SECS)
         self.context = LLMContext([])
         self.user, self.assistant = LLMContextAggregatorPair(
             self.context,
             user_params=LLMUserAggregatorParams(
                 vad_analyzer=SileroVADAnalyzer(),
-                # A model listens for whether their sentence sounds finished, and Saaras for the silence after it.
-                user_turn_strategies=UserTurnStrategies(
-                    start=[CutIn()], stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=whole)]
-                ),
+                user_turn_strategies=UserTurnStrategies(start=[CutIn()], stop=[stop]),
                 # People say hello as they pick up. That mustn't cut off the line that says we are an AI. The mute ends
                 # with that line, so they can cut into the next one.
                 user_mute_strategies=[MuteUntilFirstBotCompleteUserMuteStrategy()] if speaks_first else [],
@@ -244,7 +256,7 @@ class Voice:
         self.latency = UserBotLatencyObserver()
         self.worker = PipelineWorker(
             Pipeline([
-                self.transport.input(), self.ear, stt, self.user, LivePrompt(system),
+                self.transport.input(), self.ear, stt, self.user, LivePrompt(system, SPEECH[language].ok),
                 llm, tts, self.transport.output(), self.assistant,
             ]),
             name=f"{room}-{identity}",
@@ -261,6 +273,8 @@ class Call:
 
     def __init__(self, board: Board, shop: str, room: str, on_change: Callable[[], None] = lambda: None):
         self.board, self.shop, self.room = board, shop, room
+        self.language = board.shops[shop].language
+        self.speech = SPEECH[self.language]
         self.talk: list[dict] = []
         self.clips: list[bytes] = []  # one per thing the shop said, numbered like the board's turns
         self.delays: list[float] = []
@@ -269,11 +283,13 @@ class Call:
         self._on_change = on_change
         self._reading = asyncio.Lock()
         self._unread: list[str] = []
+        self._translations: dict[str, asyncio.Task] = {}
         self._jobs: set[asyncio.Task] = set()
         self._closing = self._prompted = self._hanging = self._stuck = False
         self._holds = self._stalled = 0
-        write = partial(prompts.caller, board, shop)
-        self.voice = Voice(room, "caller", CALLER_VOICE, TALKER, write, speaks_first=True)
+        self.voice = Voice(
+            room, "caller", self.speech.caller, TALKER, self._instructions, self.language, speaks_first=True
+        )
         self._listen()
 
     @property
@@ -313,7 +329,7 @@ class Call:
                 return  # their microphone came back after a dropout
             self.started = voice.ear.last_sound = time.time()
             self._on_change()
-            await self._say(*prompts.opening(self.board))
+            await self._say(*prompts.opening(self.board, self.shop))
 
         @voice.transport.event_handler("on_participant_disconnected")
         async def left(_, participant):
@@ -336,7 +352,7 @@ class Call:
                 if ours:
                     ours[-1]["content"] = line
             if line.strip("…"):
-                self.talk.append({"who": "caller", "text": line})
+                self._we_said(line)
                 logger.info(f"[{self.shop}] caller: {line}")
                 # The opening's first line asks nothing, but its second is on the way.
                 self._hanging = "?" not in line and not message.interrupted and len(self.said) > 1
@@ -351,7 +367,7 @@ class Call:
         @voice.worker.event_handler("on_pipeline_finished")
         async def finished(_, frame):
             if isinstance(frame, EndFrame):  # we said goodbye, rather than being cut off
-                self.talk.append({"who": "caller", "text": prompts.CLOSING})
+                self._we_said(self.speech.closing)
             self._over()
             await self._delete_room()
 
@@ -359,14 +375,50 @@ class Call:
         async def broke(_, frame):
             logger.error(f"[{self.shop}] {frame.error}")
 
+    def _we_said(self, line: str) -> None:
+        self.talk.append({"who": "caller", "text": line})
+        self._job(self._subtitle(self.talk[-1]))
+
+    async def _instructions(self, talk: list[dict]) -> str:
+        """What the talker is told before each reply. It goes by our last line and what they said to that."""
+        ours = [line for line in talk if line["role"] == "assistant"]
+        last = ours[-1:] + [line for line in talk[-1:] if line["role"] == "user"]
+        english = await asyncio.gather(*(self._english(line["content"], TRANSLATE_SECS) for line in last))
+        in_english = [{**line, "content": text} for line, text in zip(last, english, strict=True)]
+        return prompts.caller(self.board, self.shop, in_english)
+
+    async def _english(self, text: str, patience: float | None = None) -> str:
+        """The rules and the reader know Hindi and English. A line in another language is translated, once.
+
+        If that fails or takes too long, they get the line as it is: a figure is still a figure.
+        """
+        line = text.rstrip("…")
+        if self.language == HINDI or line.isascii() or line[:1] == "(":  # a note from us is in English already
+            return text
+        if line not in self._translations:
+            self._translations[line] = asyncio.create_task(translate(line, self.language))
+        try:
+            return await asyncio.wait_for(asyncio.shield(self._translations[line]), patience) + text[len(line) :]
+        except (SarvamError, TimeoutError):
+            return text
+
+    async def _subtitle(self, line: dict) -> str:
+        """Put the English under a line for the customer. Returns what the rules go by."""
+        if (english := await self._english(line["text"])) != line["text"]:
+            line["english"] = english
+            self._on_change()
+        return english
+
     async def _read(self, reply: str, clip: bytes = b"") -> None:
         reply = mend_numbers(reply)
         logger.info(f"[{self.shop}] shop:   {reply}")
         asked = self.said[-1] if self.said else ""
         self.talk.append({"who": "shop", "text": reply})
         self._on_change()
+        line = self.talk[-1]
         async with self._reading:  # replies are read in the order they were spoken
-            self.board.hear(self.shop, reply)
+            asked, own_words, reply = await self._english(asked), reply, await self._subtitle(line)
+            self.board.hear(self.shop, reply, own_words if own_words != reply else "")
             self.clips.append(clip)
             self._unread.append(reply)
             was_open = self.board.pending(self.shop)
@@ -423,17 +475,17 @@ class Call:
             if self._holds > MAX_HOLDS:
                 await self.tell("The customer isn't sure.")
             else:
-                await self._say(prompts.HOLD)
+                await self._say(self.speech.hold)
         elif self._prompted:
             await self._close()
         else:
             self._prompted = True
-            await self._say(prompts.STILL_THERE)
+            await self._say(self.speech.still_there)
 
     def _next_lines(self) -> list[str]:
-        if unsaid := prompts.opening(self.board)[len(self.said) :]:
+        if unsaid := prompts.opening(self.board, self.shop)[len(self.said) :]:
             return unsaid
-        return [prompts.HOLD if self.board.shops[self.shop].asks else prompts.next_question(self.board, self.shop)]
+        return [self.speech.hold if self.board.shops[self.shop].asks else prompts.next_question(self.board, self.shop)]
 
     async def _say(self, *lines: str) -> None:
         await self.voice.worker.queue_frames([TTSSpeakFrame(line) for line in lines])
@@ -538,7 +590,7 @@ class Call:
     async def _close(self) -> None:
         if not self._closing:
             self._over()
-            goodbye = TTSSpeakFrame(prompts.CLOSING, append_to_context=False)
+            goodbye = TTSSpeakFrame(self.speech.closing, append_to_context=False)
             goodbye.interruptible = False
             # The talker may be about to ask what the reader has just settled. Drop that unless it has begun.
             drop = [] if self.voice.ear.we_speak else [InterruptionFrame()]
@@ -589,8 +641,12 @@ class PracticeShop:
 
     MODEL = "gemma4"  # from Sarvam's Token Factory, so it doesn't use up the 105B models' rate limit
 
-    def __init__(self, room: str, facts: str, voice: str):
-        self.voice = Voice(room, "practice-shop", voice, self.MODEL, lambda _: prompts.practice_shop(facts))
+    def __init__(self, room: str, facts: str, voice: str, language: str = HINDI):
+
+        async def system(_: list[dict]) -> str:
+            return prompts.practice_shop(facts, language)
+
+        self.voice = Voice(room, "practice-shop", voice, self.MODEL, system, language)
 
         @self.voice.transport.event_handler("on_participant_disconnected")
         async def left(_, participant):

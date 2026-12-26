@@ -1,13 +1,16 @@
 """The shared board: what we need to know, what each shop said, and what is still open.
 
 No audio, no network, no AI. The calls write here only through methods that check
-every claim against what the shop actually said.
+every claim against what the shop actually said. The rules know Hindi and English:
+a shop that speaks another language is heard in English translation.
 """
 
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
+
+from app.languages import HINDI
 
 MULTIPLIERS = {
     "सौ": 100, "sau": 100, "hundred": 100,
@@ -18,9 +21,11 @@ WHOLE = {"डेढ": 1.5, "dedh": 1.5, "ढाई": 2.5, "dhai": 2.5}
 OFFSET = {"सवा": 0.25, "sava": 0.25, "साढे": 0.5, "sadhe": 0.5, "पौने": -0.25, "paune": -0.25}
 PERCENT = {"%", "percent", "प्रतिशत", "परसेंट", "फीसदी"}
 # Words that say something costs money, but not what.
+TAMIL_FIGURE = re.compile("[ஆா]யிர|நூ[றத]|லட்ச")  # hundreds, thousands or lakhs in words: "ரெண்டாயிரத்து 500"
 FILLER = {
     "charge", "charges", "extra", "alag", "included", "cost", "price", "rate", "fee", "ka", "ki", "ke", "kitna",
     "चार्ज", "चार्जेज", "फीस", "रेट", "पैसा", "पैसे", "खर्चा", "एक्स्ट्रा", "अलग", "से", "का", "की", "के", "और", "भी",
+    "the", "a", "it", "is", "are", "be", "will", "this", "that", "for", "of", "and", "also", "separate", "separately",
 }  # fmt: skip
 
 
@@ -28,6 +33,7 @@ def tokens(text: str) -> list[str]:
     """Lowercase words and numbers, ignoring punctuation and the usual Hindi spelling differences."""
     text = unicodedata.normalize("NFKC", text).casefold().replace("\u093c", "")
     text = text.replace("ँ", "ं").replace("न्", "ं")
+    text = re.sub(r"n['’]t\b", " not", text)
     text = re.sub(r"(?<=\d),(?=\d)", "", text)
     text = re.sub(r"(?<=\d)(?=[^\W\d])", " ", text)
     return re.findall(r"\d+(?:\.\d+)?|[^\s\d.,;:!?।₹\"'()/\-–—]+", text)
@@ -51,22 +57,26 @@ HINDI_1_TO_99 = """
 इक्यानवे बानवे तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे
 """
 WORDS = {word: n for n, word in enumerate(tokens(HINDI_1_TO_99), 1)} | {"छे": 6, "छः": 6, "अट्ठारह": 18}
-WORDS |= {word: n for n, word in enumerate("one two three four five six seven eight nine ten".split(), 1)}
+ENGLISH = """one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen
+eighteen nineteen"""
+WORDS |= {word: n for n, word in enumerate(ENGLISH.split(), 1)}
+WORDS |= {word: n * 10 for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
 
 INDIA = timezone(timedelta(hours=5.5))
 NEVER = 999  # days: later than anyone who gives a time
 DAYS = {
     word: n
     for n, words in {
-        0: "आज अभी तुरंत शाम रात दोपहर बजे मिनट घंटा घंटे today tonight now evening minutes hour hours",
-        1: "कल सुबह tomorrow morning",
+        0: "आज अभी तुरंत शाम रात दोपहर बजे मिनट घंटा घंटे today tonight now immediately noon afternoon evening pm minutes "
+        "hour hours",
+        1: "कल सुबह tomorrow morning day",
         2: "परसों",
         7: "हफ़्ता हफ़्ते week",
         30: "महीना महीने month",
     }.items()
     for word in tokens(words)
 }
-UNITS = {"घंटे": 1 / 24, "hours": 1 / 24, "दिन": 1, "days": 1, "हफ्ते": 7, "weeks": 7, "महीने": 30}
+UNITS = {"घंटे": 1 / 24, "hours": 1 / 24, "दिन": 1, "days": 1, "day": 1, "हफ्ते": 7, "weeks": 7, "महीने": 30}
 WEEK = ["सोमवार मंडे monday", "मंगलवार मंगल ट्यूसडे tuesday", "बुधवार बुध वेडनेसडे wednesday", "गुरुवार थर्सडे thursday",
         "शुक्रवार फ्राइडे friday", "शनिवार सैटरडे saturday वीकेंड weekend", "रविवार इतवार संडे sunday"]  # fmt: skip
 WEEKDAYS = {word: n for n, names in enumerate(WEEK) for word in tokens(names)}
@@ -74,9 +84,13 @@ YEAR = """जनवरी january jan | फरवरी february feb | मार
 | सितंबर सितम्बर september | अक्टूबर अक्तूबर october | नवंबर नवम्बर november | दिसंबर दिसम्बर december"""
 MONTHS = {word: n for n, names in enumerate(YEAR.split("|"), 1) for word in tokens(names)} | {"तारीख": None}
 
+NOT = {"not", "cannot"}
+# "No problem, tomorrow" and "don't worry, today" are a yes.
+NO_TROUBLE = re.compile(r"\bno (problem|issue|doubt)|\bnot an? (problem|issue)|\bdo( not|n['’]t) worry", re.I)
+
 # "पाइप बदलना पड़ा तो 400", "अगर गैस कम है तो", "पार्ट बदलने पर": charged only if something turns out to be needed.
 IF = set(tokens("अगर यदि if"))
-WHATEVER = re.compile("जो .{0,30}(गा|गी|गे) (उस|वो)")  # "जो पार्ट लगेगा उसका अलग"
+WHATEVER = "जो .{0,30}(गा|गी|गे) (उस|वो)"  # "जो पार्ट लगेगा उसका अलग"
 HAPPENS = set(tokens(
     "पड़ा पड़ी पड़े पड़ेगा पड़ेगी हो हुआ हुई हुए होगा होगी होंगे है हैं लगा लगी लगे लगेगा लगेगी निकला निकली निकले "
     "गया गई गयी गए आया आई बदला बदली डाला डाली"
@@ -117,19 +131,42 @@ def amounts(text: str) -> set[int]:
         elif token in PERCENT and current is not None:
             found -= {current, total + current}
             total, current, offset = 0.0, None, 0.0
-        else:
+        elif token != "and":  # "two hundred and fifty"
             total, current, offset = 0.0, None, 0.0
     return {int(n) for n in found if n > 0 and n == int(n)}
+
+
+def says_no(text: str) -> bool:
+    return bool({"नहीं", "no", *NOT} & set(tokens(NO_TROUBLE.sub(" ", text))))
+
+
+def _ruled_out(clause: str) -> set[str]:
+    """The days an English clause says no to: "can't come today", "today it is not possible"."""
+    words, no, found = tokens(clause), False, set()
+    for n, word in enumerate(words):
+        if word in NOT:
+            no = True
+        elif word in ("until", "till", "before", "but", "only"):
+            no = False
+        elif word in DAYS:
+            if no or NOT & set(words[n + 1 : n + 5]):
+                found.add(word)
+            no = False
+    return found
 
 
 def days(text: str, today: date | None = None) -> int | None:
     """In how many days they say it will be done, 0 for today. The latest if they name several, None if none."""
     today = today or datetime.now(INDIA).date()
+    text = re.sub(r"\bday after tomorrow\b", "परसों", NO_TROUBLE.sub(" ", text), flags=re.I)
+    text = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1 तारीख", text)
+    ruled_out = set().union(*map(_ruled_out, re.split(r"[.,;!?](?!\d)", text)))
     words, found = [word for word in tokens(text) if word != "ही"], []
     for n, word in enumerate(words):
         before = str(WORDS.get(words[n - 1], words[n - 1])) if n else ""
         if word in DAYS:
-            found.append(DAYS[word] + ("नहीं" in words[n + 1 : n + 3]))  # "आज तो नहीं" is tomorrow at best
+            no = "नहीं" in words[n + 1 : n + 3] or word in ruled_out
+            found.append(DAYS[word] + no)  # "आज तो नहीं" is tomorrow at best
         if word in WEEKDAYS:
             found.append((WEEKDAYS[word] - today.weekday()) % 7 or 7)
         if word in MONTHS and before.isdigit():  # "2 जनवरी", or "2 तारीख" of whichever month comes next
@@ -143,7 +180,7 @@ def days(text: str, today: date | None = None) -> int | None:
 def depends(text: str) -> bool:
     """Whether the words make a charge hang on something that may not happen."""
     words = tokens(text)
-    return bool(IF & set(words) or WHATEVER.search(" ".join(words))) or any(
+    return bool(IF & set(words) or re.search(rf"in case |{WHATEVER}", " ".join(words))) or any(
         (word == "तो" and before in HAPPENS) or (word == "पर" and before.endswith("ने") and before not in ("आने", "जाने"))
         for before, word in zip(words, words[1:])
     )
@@ -188,8 +225,10 @@ class Answer:
 @dataclass
 class Shop:
     name: str
+    language: str = HINDI
     live: bool = True
-    heard: list[str] = field(default_factory=list)
+    heard: list[str] = field(default_factory=list)  # in Hindi or English
+    own_words: list[str] = field(default_factory=list)  # the same in their language, if it was translated
     answers: dict[str, Answer] = field(default_factory=dict)
     unclear: set[str] = field(default_factory=set)  # answered, but not in a way we could use
     asks: str | None = None  # what this shop wants to know from the customer
@@ -204,14 +243,20 @@ class Board:
         self, request: str, details: list[str], questions: list[Question], shops: list[str], within: int | None = None
     ):
         self.request = request
+        self.wording: dict[str, dict[str, str]] = {}  # the request and the questions in languages other than Hindi
         self.within = within  # in how many days the customer needs it. None: it can wait
         self.details = list(details)
         self.questions = {q.id: replace(q) for q in questions}
         self.shops = {name: Shop(name) for name in shops}
 
-    def hear(self, shop: str, text: str) -> int:
-        """Keep one thing the shop said. Returns its turn number."""
+    def worded(self, shop: str, what: str) -> str | None:
+        """How the request or a question was put into this shop's language, if it was."""
+        return self.wording.get(self.shops[shop].language, {}).get(what)
+
+    def hear(self, shop: str, text: str, own_words: str = "") -> int:
+        """Keep one thing the shop said, and its own words if this is a translation. Returns its turn number."""
         self.shops[shop].heard.append(text)
+        self.shops[shop].own_words.append(own_words)
         return len(self.shops[shop].heard) - 1
 
     def record(self, shop: str, question_id: str, value: str, quote: str,
@@ -228,6 +273,8 @@ class Board:
         self.shops[shop].unclear.add(question_id)  # until everything below passes
         turn = self._turn_of(shop, quote)
         said = self.shops[shop].heard[turn]
+        own_words = self.shops[shop].own_words[turn]
+        in_their_words = set() if TAMIL_FIGURE.search(own_words) else amounts(own_words)
         percent = None
         if refused:
             amount = None
@@ -236,14 +283,14 @@ class Board:
         elif question.kind in ("extra", "maybe") and amount != 0 and amount not in amounts(said):
             if rates := percents(said) & percents(quote):
                 amount, percent = None, max(rates)
-        if amount and amount not in amounts(said):
+        if amount and (amount not in amounts(said) or (in_their_words and amount not in in_their_words)):
             raise Rejected(f"{amount} was not said")
         answer = Answer(value, quote, turn, amount, refused, percent)
         if question.kind == "when" and not refused:
-            spoken = set(tokens(said))
-            named = days(" ".join(word for word in tokens(quote) if word in spoken))  # the reader may reword its quote
+            spoken = set(tokens(said))  # the reader may reword its quote
+            named = days(" ".join(part for part in quote.split() if spoken.issuperset(tokens(part))))
             named = days(said) if named is None else named
-            no = "नहीं" in spoken
+            no = says_no(said)
             answer.days = days(asked) if named is None and not no else named
             before = self.shops[shop].answers.get(question_id)
             if answer.days is None and not no and before and before.days is not None:
@@ -346,6 +393,7 @@ class Board:
             "shops": [
                 {
                     "name": shop.name,
+                    "language": shop.language,
                     "live": shop.live,
                     "asks": shop.asks,
                     "total": self.total(shop.name)[0],

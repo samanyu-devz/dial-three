@@ -2,17 +2,17 @@
 
 One question. Three shops. One clear answer.
 
-Many local shops in India don't publish prices, so finding one means phoning several and asking the same thing each time. Dial Three makes those calls for you: three at once, in Hindi, with every answer in one table.
+Many local shops in India don't publish prices, so finding one means phoning several and asking the same thing each time. Dial Three makes those calls for you: three at once, each in Hindi or Tamil, with every answer in one table in English.
 
-The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too. You compare full prices, not opening prices.
+The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too, each in its own language. You compare full prices, not opening prices.
 
-> Status, 26 December 2026: in ten test calls with AI shopkeepers, every price and extra charge came out right and no figure was invented. Replies take about 1.4 seconds. In the first call with a person, all their Hindi was understood. It also showed that the cheapest shop isn't always the best one, and that some charges depend on what turns out to be broken, so both are handled now. Phones are still to be tested.
+> Status, 26 December 2026: in ten test calls with AI shopkeepers, every price and extra charge came out right and no figure was invented. Replies take about 1.4 seconds. In the first call with a person, all their Hindi was understood. It also showed that the cheapest shop isn't always the best one, and that some charges depend on what turns out to be broken, so both are handled now. All of that was in Hindi. Tamil is new: it passes every offline test, but it hasn't been tried with real speech or checked by a Tamil speaker yet. Phones are still to be tested.
 
 ## What you see
 
-1. Type or say what you need. It becomes a few questions in Hindi.
+1. Type or say what you need, and pick Hindi or Tamil for each shop. It becomes a few questions in those languages.
 2. Each shop answers through a link opened on a phone. AI shopkeepers can answer too, and are always labelled.
-3. Answers appear as they are spoken. Tap one to hear the shop say it.
+3. Answers appear as they are spoken, with English under anything said in Tamil. Tap one to hear the shop say it.
 4. If a shop asks something you didn't mention, the question comes to your screen and your answer goes back into the call.
 5. The pick is the lowest full bill among the shops that can do it in time. The app works out how soon you need it: a broken fan can't wait, a routine service can. If it guesses wrong, change it under "When".
 6. A charge that applies only if something turns out to be needed ("अगर कॉइल बदलनी पड़ी तो 2400") stays out of the bill and gets its own row. If it would change the pick, the page says so.
@@ -31,6 +31,7 @@ Some rules don't depend on the AI behaving. An answer is stored only if the shop
 | Sarvam 105B | Writes the questions, holds the conversation, and reads each reply |
 | Sarvam Prism | Decides: is this a request for a shop, must someone look at the problem first, how soon is it needed, and do we already know what a shop is asking |
 | Bulbul v4 Flash | Speaks |
+| Mayura | Puts Tamil calls into English, for you to read and for the checks |
 | Token Factory (Gemma 4) | Plays the AI shopkeepers |
 
 ## How it works
@@ -48,6 +49,8 @@ Prism decides, Sarvam 105B writes and talks, and ordinary code checks both.
 
 Two models work on every reply. The talker answers straight away and never touches the table. The reader works out what the reply settled, and the board checks it against the transcript. The talker's instructions are rewritten from the board before each reply, which is how a question from one call reaches the others.
 
+The reader and the board's rules know Hindi and English, so Mayura translates what a Tamil shop says for them. A price in digits is compared with the Tamil too, so a slip in the translation can't end up in your bill. Another language takes an entry in `app/languages.py`, a few words the rules look for, and someone who speaks it to check them.
+
 If a request to Sarvam fails or never comes back, the call notices the silence and tries once more. If that fails too, it hangs up rather than leave someone listening to nothing.
 
 | File | Job |
@@ -55,6 +58,7 @@ If a request to Sarvam fails or never comes back, the call notices the silence a
 | `app/board.py` | Questions, answers, evidence, totals. No AI, audio or network |
 | `app/call.py` | One phone call: hearing, talking, reading replies, hanging up |
 | `app/prompts.py` | Everything the AI is told, and its fixed lines |
+| `app/languages.py` | What the caller says word for word in each language, and the voices |
 | `app/planner.py` | Turns a request into questions |
 | `app/server.py` | Web server and live updates |
 | `web/` | The customer's page and the shopkeeper's call page |
@@ -88,12 +92,12 @@ Any host that keeps one container running will do. It has to be a single process
 ## Test it
 
 ```
-python -m pytest            # two to three minutes, no keys needed
+python -m pytest            # about four minutes, no keys needed
 python -m tests.reading     # 72 typical shop replies, read by the real model. Uses a few Sarvam credits
 python -m tests.practice    # ten real calls with AI shopkeepers. Uses more
 ```
 
-The first one includes whole calls through the real audio pipelines, with Sarvam and LiveKit played by `tests/stand_in.py`: a hello over the first line, an interruption, a silent shop, a question for the customer, and each service failing. The second checks what each reply puts in the table. The third scores right prices, questions that crossed between calls, reply delay and invented prices.
+The first one includes whole calls through the real audio pipelines, with Sarvam and LiveKit played by `tests/stand_in.py`: a hello over the first line, an interruption, a silent shop, a question for the customer, and each service failing. The second checks what each reply puts in the table. The third scores right prices, questions that crossed between calls, reply delay and invented prices. For Tamil, run `tests.reading 1 tamil` and `tests.practice 6 7`, which pairs a Hindi shop with a Tamil one.
 
 ## Privacy
 
@@ -103,6 +107,6 @@ Recordings and transcripts are held in memory only and dropped an hour after the
 
 ## Limits
 
-Hindi and Hinglish only. Calls go through a browser link, not a phone number. The demo allows six live calls at once and 30 requests a day (`REQUESTS_PER_DAY`), at most a quarter of them from one visitor.
+Hindi and Tamil, both with English mixed in. Calls go through a browser link, not a phone number. The demo allows six live calls at once and 30 requests a day (`REQUESTS_PER_DAY`), at most a quarter of them from one visitor.
 
 Built for the Sarvam Year-End Hackathon 2026.

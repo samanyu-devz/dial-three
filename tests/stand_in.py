@@ -32,17 +32,20 @@ from pipecat.transports.livekit import transport as livekit
 
 from app import call, prompts
 from app import sarvam as sarvam_requests
-from tests.scripted import FAKE_KEYS, PLAN, answer, condition, found
+from app.languages import HINDI, SPEECH
+from tests.scripted import FAKE_KEYS, IN_ENGLISH, IN_TAMIL, PLAN, TAMIL, answer, condition, found
 
 LETTER = 0.07  # seconds of speech per letter
 THINK = 0.3  # seconds each service takes to begin its answer
 SILENCE = 0.5  # seconds of quiet that end a reply
 
 LINES: dict[int, str] = {}
-MEANING: dict[str, dict] = {}  # what each shopkeeper's line settles, for the reader to find
+MEANING: dict[str, dict] = {}  # what each shopkeeper's line settles, for the reader to find. A Tamil one by its English
 ASKS: dict[str, str] = {}  # lines in which the shopkeeper asks the customer something
 DECISIONS = {"shop": "yes", "job": "clear", "needed": "now", "answer": "missing"}
-faults: Counter[str] = Counter()  # how often each should fail: "talker", "reader", "voice", "ears", "hang"
+faults: Counter[str] = (
+    Counter()
+)  # how often each should fail: "talker", "reader", "voice", "ears", "translator", "hang"
 deleted: list[str] = []
 _count = itertools.count()
 
@@ -238,7 +241,8 @@ async def think(request: Request):
             faults["hang"] -= 1
         await asyncio.sleep(0.05)
     if not body.get("stream"):
-        reply = PLAN if system == prompts.PLANNER else reader(last)
+        written = {prompts.PLANNER: PLAN, prompts.wording("ta-IN"): IN_TAMIL}
+        reply = written[system] if system in written else reader(last)
         return completion("message", json.dumps(reply, ensure_ascii=False))
     reply = shopkeeper(system, last) if body["model"] == "gemma4" else talker(system, body["messages"])
     pieces = [completion("delta", word) for word in re.findall(r"\S+\s*", reply)]
@@ -250,6 +254,21 @@ async def think(request: Request):
 async def decide(request: Request) -> dict:
     questions = (await request.json())["questions"]
     return {"answers": {name: {"type": "choice", "choice": DECISIONS[name]} for name in questions}}
+
+
+@sarvam.post("/translate")
+async def translate(request: Request):
+    line = (await request.json())["input"]
+    await asyncio.sleep(THINK)
+    if failing("translator"):
+        return Response(status_code=500)
+    for ours, english in (
+        (TAMIL.charge, "Will {} be included in this, or will it be separate?"),
+        (TAMIL.how_much, "How much will {} cost?"),
+    ):
+        if named := re.fullmatch(re.escape(ours).replace(r"\{\}", "(.+)"), line):
+            return {"translated_text": english.format(named[1])}
+    return {"translated_text": IN_ENGLISH.get(line, line)}
 
 
 def failing(service: str) -> bool:
@@ -270,21 +289,22 @@ async def delete_room(request: Request) -> Response:
 
 def talker(system: str, talk: list[dict]) -> str:
     """Asks the next open thing, taking whatever it asked last as answered."""
+    speech = TAMIL if "Tamil" in system else SPEECH[HINDI]
     if "already checking this" in system or talk[-1]["content"] in ASKS:
-        return "एक मिनट, मैं पूछकर बताती हूँ।"
+        return speech.checking
     todo = system.split("Ask this now:")[1].split("How to talk:")[0]
     asks = []
     for ask in re.findall("^- (.+)$", todo, re.M):
         label = ask.split(":")[0]
         if "Ask how much" in ask:
-            ask = f"{label} का कितना लगेगा?"
+            ask = speech.how_much.format(label)
         elif "once more" in ask:
-            ask = f"{label} एक बार फिर बताएँगे?"
+            ask = f"{speech.again} {label}?"
         elif "Say only" in ask:
-            ask = "ठीक है जी।"
+            ask = speech.ok
         asks.append(ask)
     last = next((line["content"] for line in reversed(talk) if line["role"] == "assistant"), "")
-    return next((ask for ask in asks if ask not in last), "ठीक है जी।")
+    return next((ask for ask in asks if ask not in last), speech.ok)
 
 
 def shopkeeper(system: str, heard: str) -> str:
@@ -292,22 +312,30 @@ def shopkeeper(system: str, heard: str) -> str:
     price = int(re.search(r"Price: (\d+)", system)[1])
     extra, cost = re.search(r"- (.+) is (?:(\d+) rupees extra|included)", system).groups()
     when = re.search(r"Can be done: (.+)\.", system)[1]
-    if extra in heard:
-        line = f"{extra} का {cost} रुपये।" if cost else f"{extra} इसी में है।"
-        means = {extra: (f"₹{cost}", int(cost)) if cost else ("Included", 0)}
-    elif "तक" in heard:
-        line, means = f"{when} तक हो जाएगा।", {"When": (when, None)}
-    elif "और कोई चार्ज" in heard:
-        line, means = "नहीं जी, बस इतना ही।", {"Other charges": ("None", 0)}
-    elif "कितन" in heard:
-        line, means = f"{price} रुपये लगेंगे।", {"Price": (f"₹{price}", price)}
+    if extra in heard and cost:
+        hindi, tamil, english = f"{extra} का {cost} रुपये।", f"{extra}-க்கு {cost} ரூபாய்.", f"{cost} rupees for {extra}."
+        means = {extra: (f"₹{cost}", int(cost))}
+    elif extra in heard:
+        hindi, tamil, english = f"{extra} इसी में है।", f"{extra} இதுலயே வந்துடும்.", f"{extra} is included in this."
+        means = {extra: ("Included", 0)}
+    elif "तक" in heard or "முடி" in heard:
+        hindi, tamil, english = f"{when} तक हो जाएगा।", f"{when} முடிஞ்சிடும்.", f"It will be done {when}."
+        means = {"When": (when, None)}
+    elif "और कोई चार्ज" in heard or "வேற ஏதாவது" in heard:
+        hindi, tamil, english = "नहीं जी, बस इतना ही।", "இல்லங்க, அவ்வளவுதான்.", "No, that's all."
+        means = {"Other charges": ("None", 0)}
+    elif "कितन" in heard or "எவ்வளவு" in heard:
+        hindi, tamil, english = f"{price} रुपये लगेंगे।", f"{price} ரூபாய் ஆகும்.", f"It will be {price} rupees."
+        means = {"Price": (f"₹{price}", price)}
         if "Mention that it is separate" in system:
-            line = f"{price} रुपये, {extra} का अलग से।"
+            hindi, tamil = f"{price} रुपये, {extra} का अलग से।", f"{price} ரூபாய், {extra} தனி."
+            english = f"{price} rupees, {extra} is extra."
             means[extra] = ("Extra", None)
     else:
-        return "हाँ जी, बोलिए।"
-    MEANING[line] = means
-    return line
+        hindi, tamil, english, means = "हाँ जी, बोलिए।", "சொல்லுங்க.", "Tell me.", {}
+    IN_ENGLISH[tamil] = english
+    MEANING[hindi] = MEANING[english] = means
+    return tamil if "Tamil" in system else hindi
 
 
 def reader(prompt: str) -> dict:

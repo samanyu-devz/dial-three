@@ -6,9 +6,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app import planner, sarvam
+from app import planner, prompts, sarvam
 from app.board import days
-from tests.scripted import PLAN
+from app.languages import HINDI, SPEECH
+from tests.scripted import IN_TAMIL, PLAN
 
 FAN = "my fan isn't working, may need a new condenser or coil"
 
@@ -67,7 +68,7 @@ def test_a_repair_nobody_has_looked_at_yet(prism, model):
         ("When", "when"),
         ("Other charges", "extra"),
     ]
-    assert board.questions["price"].ask == planner.LOOK_FIRST and board.within == 1
+    assert board.questions["price"].ask == SPEECH[HINDI].look_first and board.within == 1
     facts = planner.practice_facts(plan, 0)
     assert "To check it: 600 rupees" in facts and "If Coil is needed: 300 rupees more" in facts
 
@@ -89,6 +90,18 @@ def test_how_soon_it_is_needed(prism, model, text, needed, within):
     model.append(json.dumps(PLAN | {"parts": [part("Sofa", "सोफ़ा")]}))
     plan = asyncio.run(planner.plan(text))
     assert plan["within"] == within and plan["parts"] == [], "no parts unless someone has to look first"
+
+
+def test_the_enquiry_is_put_into_every_other_language_once(prism, model):
+    """Two shops speak Tamil, and that is one more request. For Hindi alone there is none."""
+    languages = [HINDI, "ta-IN", "ta-IN"]
+    model += [json.dumps(PLAN), json.dumps(IN_TAMIL)]
+    plan = asyncio.run(planner.plan("1.5 ton AC service", languages))
+    assert plan["wording"] == {"ta-IN": IN_TAMIL} and not model
+    board = planner.make_board(plan, ["A", "B", "C"], languages)
+    assert prompts.opening(board, "C")[1] == "AC service பண்ணணும். Service எவ்வளவு ஆகும்?"
+    model.append(json.dumps(PLAN))
+    assert asyncio.run(planner.plan("1.5 ton AC service"))["wording"] == {}
 
 
 def test_an_ai_shopkeeper_always_has_a_price_and_an_extra():
@@ -120,3 +133,24 @@ def test_a_decision_is_tried_twice(monkeypatch, failures, picked):
     else:
         with pytest.raises(sarvam.SarvamError):
             asyncio.run(sarvam.decide({}, needed={}))
+
+
+@pytest.mark.parametrize("failures, english", [(0, "Gas is extra."), (1, "Gas is extra."), (2, None)])
+def test_a_translation_is_tried_twice(monkeypatch, failures, english):
+    monkeypatch.setenv("SARVAM_API_KEY", "test")
+    replies = [httpx.Response(503)] * failures + [httpx.Response(200, json={"translated_text": "Gas is extra."})]
+
+    def mayura(request):
+        assert request.url == "https://api.sarvam.ai/translate"
+        assert json.loads(request.content) == {
+            "input": "Gas தனி.", "source_language_code": "ta-IN", "target_language_code": "en-IN", "model": "mayura:v1"
+        }  # fmt: skip
+        return replies.pop(0)
+
+    line, real = httpx.MockTransport(mayura), httpx.AsyncClient
+    monkeypatch.setattr(sarvam.httpx, "AsyncClient", lambda **options: real(transport=line, **options))
+    if english:
+        assert asyncio.run(sarvam.translate("Gas தனி.", "ta-IN")) == english
+    else:
+        with pytest.raises(sarvam.SarvamError):
+            asyncio.run(sarvam.translate("Gas தனி.", "ta-IN"))

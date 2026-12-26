@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Dial Three phones three shops at once in Hindi and compares their answers in a live table. README.md covers what it does and its current test status.
+Dial Three phones three shops at once, each in Hindi or Tamil, and compares their answers in a live table. README.md covers what it does and its current test status.
 
 ## Commands
 
@@ -12,10 +12,11 @@ uv venv --python 3.12 && uv pip install -r requirements.txt    # first time; the
 .venv/Scripts/python -m uvicorn app.server:app      # the real app, needs all keys in .env
 .venv/Scripts/python -m tests.scripted              # the real pages and board with written-out calls, no keys
 .venv/Scripts/python -m tests.stand_in              # the real app and calls, with Sarvam and LiveKit faked, no keys
-.venv/Scripts/python -m pytest                      # offline, no keys, two to three minutes
+.venv/Scripts/python -m pytest                      # offline, no keys, about four minutes
 .venv/Scripts/python -m pytest tests/test_call.py::test_an_invented_price_is_refused_and_asked_again
 .venv/Scripts/python -m tests.reading 2             # 72 typical replies through the real reader, twice over
-.venv/Scripts/python -m tests.practice 1            # one live session (two calls); no number runs all five
+.venv/Scripts/python -m tests.reading 1 tamil       # 16 Tamil ones instead, through Mayura as well
+.venv/Scripts/python -m tests.practice 1            # one live session (two calls); no number runs the five in Hindi, 6 and 7 are Hindi with Tamil
 .venv/Scripts/python -m tests.record                # saves one live session for /#recording; the app must be running
 uvx ruff check && uvx ruff format
 ```
@@ -46,6 +47,18 @@ They run in parallel, so the board is always one reply behind the talker. Code t
 `sarvam.decide` asks Sarvam Prism to pick from described options. It takes about 0.1 seconds, can't make anything up, and has its own limit of 120 requests a minute. It decides whether a request is for a shop, whether someone must look at the problem first, how soon it's needed (all in `plan`), and whether we already know what a shop asks (`Call._known`). Don't move these back into a 105B prompt: it turned real requests away, called nearly everything urgent, and got "do we know this?" wrong half the time.
 
 `plan` keeps only what the customer said. Shops are told their own sentence, not facts a model picked out of it, and a part is asked about only if they named it.
+
+## Languages
+
+Each shop has its own (`Shop.language`). `languages.py` holds what the caller says word for word, and the voices.
+
+- English is the bridge. The board's rules, `just_told` and the reader know Hindi and English, so in any other call `Call._english` first puts our last line and their reply through Mayura. Hindi calls are never translated, and adding a language must not change a word of what they are told.
+- The board keeps both: `heard` is the English and `own_words` the original. A figure has to be in both, unless part of it is written in words (`TAMIL_FIGURE`: "ரெண்டாயிரத்து 500").
+- If a translation fails, or the talker would wait longer than `TRANSLATE_SECS`, the rules get the line as it was spoken. A figure still counts then, but a yes doesn't.
+- `plan` writes the questions in Hindi and then puts them into the other languages in use. A charge that comes up during the calls only has a Hindi and an English name, so `ask_of` puts the English one into the language's fixed sentence.
+- Smart Turn wasn't trained on Tamil. With `knows_pauses=False` a turn ends after about a second of silence, so a long pause can split one reply into two.
+- Saaras runs in `codemix` for Tamil: it has one letter for k and g, so "gas" and "case" would look the same in Tamil script.
+- Tamil has only been tested offline so far. Nobody who speaks it has checked its lines, and "What the real models get wrong" below is all from Hindi.
 
 ## Taking turns
 
@@ -96,9 +109,9 @@ All of this was seen in live tests, and `_apply` and the prompts are written aro
 
 ## Tests
 
-`tests/stand_in.py` plays Sarvam and LiveKit, and everything on our side is real, so it finds turn-taking and timing bugs. Each line of speech is a steady sound level that stands for its words, and a line that ends in "..." sounds unfinished. `faults` makes a service fail or hang. It says nothing about real Hindi, hearing or speed. `test_whole_calls.py` uses it and takes most of the test time.
+`tests/stand_in.py` plays Sarvam and LiveKit, and everything on our side is real, so it finds turn-taking and timing bugs. Each line of speech is a steady sound level that stands for its words, and a line that ends in "..." sounds unfinished. `MEANING` says what each shopkeeper's line settles, a Tamil one under its English in `IN_ENGLISH`. `faults` makes a service fail or hang. It says nothing about real Hindi, hearing or speed. `test_whole_calls.py` uses it and takes most of the test time.
 
-`tests/scripted.py` replaces `server.Call`, `server.PracticeShop` and `planner.plan`, and `ScriptedCall` overrides the parts of `Call` that need a connection. Keep it in step when renaming any of them. `test_server.py` and the no-keys demo both depend on it.
+`tests/scripted.py` replaces `server.Call`, `server.PracticeShop` and `planner.plan`, and `ScriptedCall` overrides the parts of `Call` that need a connection. Keep it in step when renaming any of them. `test_server.py` and the no-keys demo both depend on it. Any shop called in Tamil plays `SCRIPT_IN_TAMIL`.
 
 ## Pages
 

@@ -14,7 +14,8 @@ import time
 import wave
 
 from app.call import Call
-from app.prompts import CLOSING, charge_question, part_question
+from app.languages import HINDI, SPEECH
+from app.prompts import charge_question, part_question
 
 FAKE_KEYS = {
     "SARVAM_API_KEY": "test",
@@ -36,7 +37,10 @@ PLAN = {
     "typical_extra_price": 2500,
     "look_first": False,
     "within": 1,
+    "wording": {},
 }
+TAMIL = SPEECH["ta-IN"]
+IN_TAMIL = {"request": "AC service பண்ணணும்.", "price": "Service எவ்வளவு ஆகும்?", "when": "நாளைக்குள்ள முடியுமா?", "also": ""}
 
 
 def answer(question_id, value, amount, quote, status="other_answer"):
@@ -97,6 +101,42 @@ SCRIPTS = [
         ("और कोई चार्ज तो नहीं लगेगा?", "नहीं जी।", found([answer("other", "None", 0, "नहीं जी")])),
     ],
 ]  # fmt: skip
+# What a shop called in Tamil says: the same as the second shop above. It is read in English, so the quotes are English.
+SCRIPT_IN_TAMIL = [
+    (IN_TAMIL["price"], "AC எந்த company?",
+     found(shop_asks="Which company made the AC?", asks_quote="Which company is the AC?")),
+    ("சொல்லிட்டேன்ங்க. எவ்வளவு ஆகும்?", "750 ரூபாய் ஆகும்.", found([answer("price", "₹750", 750, "750 rupees")])),
+    (TAMIL.charge.format("Gas refill"), "இல்ல, gas அதுலயே வந்துடும்.",
+     found([answer("gas_refill", "Included", 0, "gas is included in that")])),
+    (IN_TAMIL["when"], "இன்னைக்கு சாயங்காலமே பண்ணிடலாம்.",
+     found([answer("when", "This evening", None, "this evening")])),
+    (TAMIL.charge.format("GST"), "இல்ல, GST கிடையாது.", found([answer("gst", "None", 0, "there is no GST")])),
+    (TAMIL.part.format("Pipe"), "Pipe-க்கு 350 ரூபாய்.", found([answer("pipe", "₹350", 350, "350 rupees for the pipe")])),
+    (TAMIL.other, "இல்லங்க, அவ்வளவுதான்.", found([answer("other", "None", 0, "No, that's all")])),
+]  # fmt: skip
+IN_ENGLISH = {
+    TAMIL.opening: "Hello, I am a customer's AI assistant speaking, this call is being recorded.",
+    f"{IN_TAMIL['request']} {IN_TAMIL['price']}": "The AC needs a service. How much will the service cost?",
+    IN_TAMIL["price"]: "How much will the service cost?",
+    "AC எந்த company?": "Which company is the AC?",
+    "சொல்லிட்டேன்ங்க. எவ்வளவு ஆகும்?": "I have told you. How much will it cost?",
+    "750 ரூபாய் ஆகும்.": "It will be 750 rupees.",
+    TAMIL.charge.format("Gas refill"): "Will the gas refill be included in this, or will it be separate?",
+    "இல்ல, gas அதுலயே வந்துடும்.": "No, gas is included in that.",
+    IN_TAMIL["when"]: "Can it be done by tomorrow?",
+    "இன்னைக்கு சாயங்காலமே பண்ணிடலாம்.": "We can do it this evening itself.",
+    TAMIL.charge.format("GST"): "Will GST be included in this, or will it be separate?",
+    "இல்ல, GST கிடையாது.": "No, there is no GST.",
+    TAMIL.part.format("Pipe"): "If the pipe is needed, how much will it cost?",
+    "Pipe-க்கு 350 ரூபாய்.": "350 rupees for the pipe.",
+    TAMIL.other: "Is there any other charge apart from this?",
+    "இல்லங்க, அவ்வளவுதான்.": "No, that's all.",
+    TAMIL.closing: "Thank you very much, I will tell them. Goodbye!",
+}
+
+
+async def translated(line: str, language: str) -> str:
+    return IN_ENGLISH[line]
 
 
 def beep() -> bytes:
@@ -111,7 +151,8 @@ class ScriptedCall(Call):
     pause = 2.2  # seconds between lines
 
     async def start(self, runner) -> None:
-        self._job(self._play(SCRIPTS[list(self.board.shops).index(self.shop)]))
+        scripts = SCRIPTS if self.language == HINDI else [SCRIPT_IN_TAMIL] * 3
+        self._job(self._play(scripts[list(self.board.shops).index(self.shop)]))
 
     async def _play(self, script) -> None:
         await asyncio.sleep(self.pause / 2)
@@ -122,7 +163,7 @@ class ScriptedCall(Call):
             await self._pause(lambda: known <= self.board.questions.keys())
             if self._closing:
                 return
-            self.talk.append({"who": "caller", "text": question})
+            self._we_said(question)
             self._on_change()
             await asyncio.sleep(self.pause)
             self._findings = findings
@@ -144,7 +185,7 @@ class ScriptedCall(Call):
 
     async def _close(self) -> None:
         if not self._closing:
-            self.talk.append({"who": "caller", "text": CLOSING})
+            self._we_said(self.speech.closing)
             self._over()
 
     async def hang_up(self) -> None:
@@ -159,15 +200,16 @@ class NoPracticeShop:
         pass
 
 
-async def fixed_plan(text: str) -> dict:
+async def fixed_plan(text: str, languages: list[str]) -> dict:
     await asyncio.sleep(ScriptedCall.pause / 2)
-    return PLAN
+    return PLAN | {"wording": {language: IN_TAMIL for language in languages if language != HINDI}}
 
 
 def install(set_attribute=setattr) -> None:
     """Swap the live calls for the written ones."""
-    from app import planner, server
+    from app import call, planner, server
 
+    set_attribute(call, "translate", translated)
     set_attribute(server, "Call", ScriptedCall)
     set_attribute(server, "PracticeShop", NoPracticeShop)
     set_attribute(planner, "plan", fixed_plan)

@@ -2,6 +2,7 @@
 
     python -m tests.reading           each reply three times, about two minutes
     python -m tests.reading 1         once
+    python -m tests.reading 1 tamil   the Tamil ones instead, which also takes a few rupees of translation
 
 The model doesn't answer the same way every time, so one pass proves little. Each case says what the caller had just
 asked, what the shop replied, and what the board should hold afterwards.
@@ -16,7 +17,8 @@ from loguru import logger
 
 from app.board import Board, Question
 from app.call import Call
-from app.planner import LOOK_FIRST, OTHER
+from app.languages import HINDI, SPEECH
+from app.planner import OTHER
 from app.prompts import part_question
 from app.sarvam import SarvamError
 
@@ -24,6 +26,7 @@ PRICE, WHEN = "सर्विस का कितना लगेगा?", "य
 GAS, GST = "गैस रिफिल का अलग से कितना लगेगा?", "क्या GST अलग से लगेगा?"
 SCREEN, HOW_LONG, FITTING = "स्क्रीन बदलने का कितना लगेगा?", "कितनी देर में हो जाएगा?", "फिटिंग का अलग से लगेगा क्या?"
 CONDENSER, COIL = part_question("कंडेंसर"), part_question("कॉइल")
+LOOK_FIRST = SPEECH[HINDI].look_first
 SOME, ANY = "any answer", object()  # it must be settled somehow; it may be settled or not
 
 
@@ -36,6 +39,7 @@ class Case:
     asks: bool = False  # whether the shop wants to know something from the customer
     known: dict = field(default_factory=dict)  # what this shop had already told us. None: extra, but not how much
     job: str = "ac"
+    language: str = HINDI
 
 
 KNOWN = {"price": 600}
@@ -107,6 +111,30 @@ PHONE = [
     Case(OTHER.ask, "ग्लास लगवाना हो तो 150 और।", {"other": ANY}, {"glass": 150}, known={"price": 3200}),
     Case(OTHER.ask, "बस वारंटी नहीं मिलेगी।", {"other": ANY}, {"warranty": ANY}, known={"price": 3200}),
 ]  # fmt: skip
+PRICE_TA, WHEN_TA = "Service எவ்வளவு ஆகும்?", "நாளைக்குள்ள முடியுமா?"
+GAS_TA, GST_TA = (SPEECH["ta-IN"].charge.format(name) for name in ("Gas refill", "GST"))
+OTHER_TA = SPEECH["ta-IN"].other
+IN_TAMIL = [
+    Case(PRICE_TA, "600 ரூபாய் ஆகும், gas தனி.", {"price": 600, "gas_refill": None}),
+    Case(PRICE_TA, "எழுநூத்தி அம்பது ரூபாய் ஆகும்.", {"price": 750}),
+    Case(PRICE_TA, "650, home delivery-க்கு 80 தனி.", {"price": 650}, {"delivery": 80}),
+    Case(PRICE_TA, "Phone-ல rate சொல்ல மாட்டோம்ங்க.", {"price": "refused"}),
+    Case(PRICE_TA, "என்ன company AC அது?", asks=True),
+    Case(PRICE_TA, "சரிங்க, சொல்லுங்க."),
+    Case(WHEN_TA, "ஆமாங்க, முடிஞ்சிடும்.", {"when": SOME}, known=KNOWN),
+    Case(WHEN_TA, "இன்னைக்கு முடியாது, நாளைக்கு தான்.", {"when": "tomorrow"}, known=KNOWN),
+    Case(WHEN_TA, "நாளைக்குள்ள முடியாது, மூணு நாள் ஆகும்.", {"when": "day"}, known=KNOWN),
+    Case(WHEN_TA, "நாளைக்கு காலையில வந்துடுவோம். Pipe மாத்தணும்னா 400 தனி.", {"when": "tomorrow", "other": ANY},
+         {"pipe maybe": 400}, known=KNOWN),
+    Case(GAS_TA, "Gas-க்கு 2500 தனியா ஆகும்.", {"gas_refill": 2500}, known=KNOWN),
+    Case(GAS_TA, "இதுலயே வந்துடும், தனியா ஒண்ணும் இல்ல.", {"gas_refill": 0}, known=KNOWN),
+    Case(GAS_TA, "பாத்துட்டு தான் சொல்ல முடியும்.", {"gas_refill": "refused"}, known=KNOWN),
+    Case(GST_TA, "18% GST தனியா வரும்.", {"gst": "18%"}, known=KNOWN),
+    Case(OTHER_TA, "வேற ஒண்ணும் இல்லங்க, அவ்ளோ தான்.", {"other": 0}, known=KNOWN),
+    Case(OTHER_TA, "Visiting charge 300 தனி.", {"other": ANY}, {"visit": 300}, known=KNOWN),
+]  # fmt: skip
+for case in IN_TAMIL:
+    case.language = "ta-IN"
 LOOKED_AT = {"price": 500}
 FAN = [
     Case(OTHER.ask, "नहीं, जो इलेक्ट्रिशियन का विजिटिंग चार्ज है वो 500 है और उसके ऊपर अगर कंडेंसर का चार्ज होगा तो वो 240 होगा और "
@@ -149,6 +177,7 @@ JOBS = {
 
 def board_for(case: Case) -> Board:
     board = Board(*JOBS[case.job], ["A", "B"])
+    board.shops["A"].language = case.language
     for name, amount in case.known.items():
         said, value = (f"{amount} रुपये लगेंगे।", f"₹{amount}") if amount else ("उसका अलग से लगेगा।", "extra charge")
         board.hear("A", said)
@@ -161,18 +190,20 @@ class Reading(Call):
 
     def __init__(self, board: Board):
         self.board, self.shop = board, "A"
+        self.language, self._translations = board.shops["A"].language, {}
 
 
 async def problems(case: Case) -> list[str]:
     board, wrong = board_for(case), []
     column, before = board.shops["A"], set(board.questions)
     call = Reading(board)
-    board.hear("A", case.reply)
+    asked, reply = await call._english(case.asked), await call._english(case.reply)
+    board.hear("A", reply, case.reply if reply != case.reply else "")
     try:
-        found = await call._ask_reader(case.reply, case.asked)
+        found = await call._ask_reader(reply, asked)
     except SarvamError:
         return ["no usable answer"]
-    call._apply(found, case.asked)
+    call._apply(found, asked)
     if found["shop_asks"] and not await call._known(found["shop_asks"]):
         call._try(board.ask_customer, found["shop_asks"], found["asks_quote"])
     counted = [a.amount for name, a in column.answers.items() if board.questions[name].kind == "extra" and a.amount]
@@ -204,7 +235,7 @@ async def problems(case: Case) -> list[str]:
             raised.pop(label, None)
         elif label is None:
             other = column.answers.get("other")  # it still counts there, and every shop is asked about other charges
-            if case.asked != OTHER.ask or not amount or not other or other.amount != amount:
+            if case.asked not in (OTHER.ask, OTHER_TA) or not amount or not other or other.amount != amount:
                 wrong.append(f"missed the {word} charge")
         elif (answer := raised.pop(label)) is None or answer.amount != amount:
             wrong.append(f"{label} should be {amount}, got {answer and answer.amount}")
@@ -213,10 +244,10 @@ async def problems(case: Case) -> list[str]:
         wrong.append(f"would ask the customer {column.asks!r}")
     if again := {q.id for q in board.pending("A") if q.id in column.unclear and case.settles.get(q.id) is not ANY}:
         wrong.append(f"would say it couldn't make out {sorted(again)}")
-    return wrong
+    return [f"{line}, from {reply!r}" for line in wrong] if reply != case.reply else wrong
 
 
-async def main(rounds: int = 3) -> None:
+async def main(cases: list[Case], rounds: int) -> None:
     load_dotenv()
     logger.remove()
 
@@ -224,7 +255,6 @@ async def main(rounds: int = 3) -> None:
         await asyncio.sleep(number * 1.1)  # keeps within 60 requests a minute
         return await problems(case)
 
-    cases = CASES + PHONE + FAN
     runs = [case for _ in range(rounds) for case in cases]
     results = await asyncio.gather(*(check(n, case) for n, case in enumerate(runs)))
     for n, case in enumerate(cases):
@@ -236,4 +266,5 @@ async def main(rounds: int = 3) -> None:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    asyncio.run(main(*map(int, sys.argv[1:2])))
+    rounds, *tamil = sys.argv[1:] or ["3"]
+    asyncio.run(main(IN_TAMIL if tamil else CASES + PHONE + FAN, int(rounds)))

@@ -14,7 +14,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import segno
 from dotenv import load_dotenv
@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from app import planner
 from app.board import Board
 from app.call import Call, PracticeShop, token
+from app.languages import HINDI, SPEECH
 from app.sarvam import SarvamError, transcribe
 
 load_dotenv()
@@ -40,7 +41,6 @@ WEB = Path(__file__).parent.parent / "web"
 KEEP_SECS = 60 * 60
 MAX_LIVE_CALLS = 6  # together they peak at 50 of the 60 requests a minute Sarvam allows on its 105B models
 MAX_AUDIO_BYTES = 2_000_000
-PRACTICE_VOICES = ["mani_hi_conversational", "tarun_hi_conversational", "shubh_hi_customer"]
 AUDIO_TYPES = {"audio/webm", "audio/mp4", "audio/ogg", "audio/wav"}
 
 
@@ -78,10 +78,10 @@ class Seat:
 
 
 class Session:
-    def __init__(self, text: str, plan: dict, names: list[str]):
+    def __init__(self, text: str, plan: dict, names: list[str], languages: list[str]):
         self.id = secrets.token_urlsafe(16)
         self.text, self.plan = text, plan
-        self.board: Board = planner.make_board(plan, names)
+        self.board: Board = planner.make_board(plan, names, languages)
         self.seats = [Seat(name) for name in names]
         self.created = time.time()
         self._changed = asyncio.Event()
@@ -134,8 +134,9 @@ class Session:
         seat.call = Call(self.board, seat.name, room, self.touch)
         await seat.call.start(runner)
         if practice:
-            n = self.seats.index(seat)
-            await PracticeShop(room, planner.practice_facts(self.plan, n), PRACTICE_VOICES[n]).start(runner)
+            n, language = self.seats.index(seat), self.board.shops[seat.name].language
+            facts, voice = planner.practice_facts(self.plan, n), SPEECH[language].shopkeepers[n]
+            await PracticeShop(room, facts, voice, language).start(runner)
         self.touch()
         return room
 
@@ -181,6 +182,7 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 class NewRequest(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=400)]
     shops: Annotated[list[ShortText], Field(min_length=3, max_length=3)]
+    languages: Annotated[list[Literal[tuple(SPEECH)]], Field(min_length=3, max_length=3)] = [HINDI] * 3
 
 
 class Needed(BaseModel):
@@ -228,12 +230,12 @@ async def start_request(new: NewRequest, request: Request) -> dict:
         raise HTTPException(422, "Give each shop a different name.")
     requests_allowed.spend(request)
     try:
-        plan = await planner.plan(new.text)
+        plan = await planner.plan(new.text, new.languages)
     except planner.NotAnEnquiry as problem:
         raise HTTPException(422, str(problem)) from None
     except SarvamError:
         raise HTTPException(502, "Couldn't work out the questions to ask. Try again.") from None
-    session = Session(new.text, plan, new.shops)
+    session = Session(new.text, plan, new.shops, new.languages)
     sessions[session.id] = session
     return {"id": session.id}
 
@@ -311,11 +313,12 @@ def qr(session_id: str, number: int, request: Request) -> Response:
 @app.get("/api/shops/{link}")
 def shop_details(link: str) -> dict:
     session, seat = _shop(link)
+    shop = session.board.shops[seat.name]
     return {
-        "request": session.board.request,
         "text": session.text,
+        "language": shop.language,
         "extra": session.plan["typical_extra"],
-        "state": session._state(seat, session.board.shops[seat.name].live),
+        "state": session._state(seat, shop.live),
     }
 
 

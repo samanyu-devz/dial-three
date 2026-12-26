@@ -9,12 +9,12 @@
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wdth,wght@75..125,400..800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wdth,wght@75..125,400..800&family=Anek+Tamil:wdth,wght@75..125,400..800&display=swap">
 <style>
   :root { --paper: #f3f2fb; --ink: #1b1650; --board: #2b2885; --deep: #1d1a63; --pale: #d3d1f7; --lit: #ffe45e; --red: #c8102e; } /* the same as in index.html */
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { --page: var(--paper); margin: 0; min-height: 100dvh; display: grid; background: var(--page); color: var(--ink); font: 400 1.0625rem/1.4 "Anek Devanagari", system-ui, sans-serif; }
+  body { --page: var(--paper); margin: 0; min-height: 100dvh; display: grid; background: var(--page); color: var(--ink); font: 400 1.0625rem/1.4 "Anek Devanagari", "Anek Tamil", system-ui, sans-serif; }
   main { width: 100%; max-width: 27rem; margin: 0 auto; padding: 2.2rem 1.25rem 0; display: flex; flex-direction: column; gap: 1rem; }
   p { margin: 0; }
   h1 { margin: 0; color: var(--board); font-size: clamp(1.9rem, 9vw, 2.5rem); font-weight: 800; font-stretch: 118%; line-height: 1.05; letter-spacing: -.015em; text-wrap: balance; }
@@ -106,7 +106,8 @@ else {
   $('need').textContent = `“${call.text}”`
   $('extra').textContent = call.extra
   $('tip').hidden = false
-  show('A customer wants to know', 'An AI will ask you a few questions in Hindi. The call is recorded, and the recording is deleted within an hour.', { ring: true })
+  const language = new Intl.DisplayNames('en', { type: 'language' }).of(call.language.split('-')[0])
+  show('A customer wants to know', `An AI will ask you a few questions in ${language}. The call is recorded, and the recording is deleted within an hour.`, { ring: true })
 }
 
 $('decline').onclick = async () => {

@@ -2,23 +2,33 @@
 
 import re
 
-from app.board import Board, Question, amounts, days, subject, tokens
-
-CLOSING = "बहुत शुक्रिया जी, मैं उनको बता देती हूँ। नमस्ते!"
-OK = "ठीक है जी।"
-STILL_THERE = "हैलो जी, आवाज़ आ रही है?"
-HOLD = "बस एक मिनट जी, मैं पूछ रही हूँ।"
+from app.board import Board, Question, amounts, days, says_no, subject, tokens
+from app.languages import HINDI, SPEECH
 
 
 def customer_says(question: str, answer: str) -> str:
     return f"(The customer has replied. {question} {answer}. Tell the shopkeeper, then carry on.)"
 
 
-def opening(board: Board) -> list[str]:
+def request_of(board: Board, shop: str) -> str:
+    return board.worded(shop, "request") or board.request
+
+
+def ask_of(board: Board, shop: str, question: Question) -> str:
+    """The question as this shop hears it. What came up during the calls only has a name in English and in Hindi."""
+    language = board.shops[shop].language
+    if language == HINDI:
+        return question.ask
+    speech = SPEECH[language]
+    ask = {"extra": speech.charge, "maybe": speech.part}.get(question.kind, speech.about)
+    return board.worded(shop, question.id) or ask.format(question.label)
+
+
+def opening(board: Board, shop: str) -> list[str]:
     """Two lines. The first can't be cut off, so everyone hears that we are an AI and the call is recorded."""
     first = next(iter(board.questions.values()))
-    who = "नमस्ते जी, मैं एक ग्राहक की AI असिस्टेंट बोल रही हूँ, और ये कॉल रिकॉर्ड हो रही है।"
-    return [who, f"{board.request} {first.ask}"]
+    who = SPEECH[board.shops[shop].language].opening
+    return [who, f"{request_of(board, shop)} {ask_of(board, shop, first)}"]
 
 
 def charge_name(spoken: str) -> str:
@@ -27,23 +37,28 @@ def charge_name(spoken: str) -> str:
 
 
 def charge_question(name: str) -> str:
-    """What every other shop is asked about a charge one shop brought up. Neutral, so it doesn't invite one."""
-    return f"{name} इसी में शामिल है, या उसका अलग से लगेगा?"
+    """What every other shop is asked, in Hindi, about a charge one shop brought up."""
+    return SPEECH[HINDI].charge.format(name)
 
 
 def part_question(name: str) -> str:
     """The same for something that is charged only if it turns out to be needed."""
-    return f"अगर {name} की ज़रूरत पड़ी, तो उसका कितना लगेगा?"
+    return SPEECH[HINDI].part.format(name)
 
 
 def next_question(board: Board, shop: str) -> str:
     """The next thing to ask, word for word. The code says it when the talker leaves the line hanging."""
     question, column = board.pending(shop)[0], board.shops[shop]
+    speech, ask = SPEECH[column.language], ask_of(board, shop, question)
     if question.id in column.unclear:
-        return f"माफ़ कीजिए, एक बार फिर बताइए। {question.ask}"
+        return f"{speech.again} {ask}"
     if question.id in column.answers:  # they said it is extra, but not how much
-        return f"{question.spoken} का कितना लगेगा?" if question.spoken else "उसका कितना लगेगा?"
-    return question.ask
+        return speech.how_much.format(_name(board, shop, question)) if question.spoken else speech.how_much_that
+    return ask
+
+
+def _name(board: Board, shop: str, question: Question) -> str:
+    return question.spoken if board.shops[shop].language == HINDI else question.label
 
 
 def just_told(question: Question, asked: str, reply: str) -> bool:
@@ -54,21 +69,23 @@ def just_told(question: Question, asked: str, reply: str) -> bool:
     if question.kind == "when":  # unless we asked, "एक मिनट" and "अभी" are only manners of speaking
         named, by_then = days(reply), days(last_sentence(asked))
         heard_us = by_then is not None and not asked.endswith("…")
-        if heard_us and re.search("हाँ|हां|जाएगा|जाएगी", reply):
+        in_english = re.search(r"\b(yes|sure|ok|okay|will|can)\b", reply, re.I) and not says_no(reply)
+        if heard_us and (in_english or re.search("हाँ|हां|जाएगा|जाएगी", reply)):
             return True  # "संडे तक मिल जाएगा?" "हाँ मिल जाएगा"
         return named is not None and (named > 0 or just_asked(question, asked))
     if question.id == "other":
-        return bool(re.search(ASKED["other"], reply))  # "और कोई चार्ज नहीं है"
+        return bool(re.search(ASKED["other"], reply, re.I))  # "और कोई चार्ज नहीं है"
     if question.kind == "info":  # "3 महीने की वारंटी है" names what we were about to ask
-        same = subject(question.ask) & subject(reply)
+        same = subject(f"{question.ask} {question.label}") & subject(reply)
         return any(len(word) > 3 and not word.endswith(("गा", "गी", "गे")) for word in same)
-    named = question.kind == "price" or subject(question.spoken) & (subject(reply) | subject(last_sentence(asked)))
+    name = subject(f"{question.label} {question.spoken}")
+    named = question.kind == "price" or name & (subject(reply) | subject(last_sentence(asked)))
     return bool(named and max(amounts(reply), default=0) >= 10)  # the "एक" in "एक मिनट" is no price
 
 
 def last_sentence(line: str) -> str:
     """What our line asked, without the price it says back first."""
-    return line.rstrip(" ।").split("।")[-1]
+    return re.split(r"।|\. ", line.rstrip(" ।."))[-1]
 
 
 def caller(board: Board, shop: str, talk: list[dict]) -> str:
@@ -78,6 +95,7 @@ def caller(board: Board, shop: str, talk: list[dict]) -> str:
     repair.
     """
     column = board.shops[shop]
+    speech = SPEECH[column.language]
     asked = next((said["content"] for said in reversed(talk) if said["role"] == "assistant"), "")
     # A note from us, such as the customer's answer, is in brackets.
     reply = talk[-1]["content"] if talk and talk[-1]["role"] == "user" and talk[-1]["content"][:1] != "(" else ""
@@ -87,22 +105,23 @@ def caller(board: Board, shop: str, talk: list[dict]) -> str:
             return f"- {q.label}: you couldn't make out their answer. Ask them to say it once more."
         if q.id in column.answers:
             return f"- {q.label}: they said it is extra but not how much. Ask how much."
-        if q.kind == "maybe" and "जरूरत" in tokens(asked):  # said in full again, the talker takes it for the last one
-            return f"- और {q.spoken} का कितना लगेगा?"
-        return f"- {q.ask}"
+        # Said in full again, the talker takes it for the last one.
+        if q.kind == "maybe" and {"जरूरत", "need", "needed"} & set(tokens(asked)):
+            return f"- {speech.and_part.format(_name(board, shop, q))}"
+        return f"- {ask_of(board, shop, q)}"
 
     open_still = [q for q in board.pending(shop) if not just_told(q, asked, reply)]
     if reply and not open_still and not column.asks and "?" not in reply:
         return ""
     # Shown the whole list, it skips ahead. With no way out, it makes something up.
-    now, instead = [*map(line, open_still), *2 * [f"- Nothing. Say only: {OK}"]][:2]
+    now, instead = [*map(line, open_still), *2 * [f"- Nothing. Say only: {speech.ok}"]][:2]
     waiting = (
         f"\nYou are already checking this with the customer, so don't guess: {column.asks}\n" if column.asks else ""
     )
     known = "\n".join(f"- {d}" for d in board.details)
     return f"""You are an AI assistant, on the phone with a shopkeeper in India to find something out for a customer. You are a woman.
 
-What the customer needs: {board.request}
+What the customer needs: {request_of(board, shop)}
 What you know:
 {known}
 
@@ -112,11 +131,11 @@ Only if they have just told you that, or won't say, ask this instead:
 {instead}
 {waiting}
 How to talk:
-- Like a friendly person on a quick call: at most 18 words of everyday spoken Hindi in Devanagari. Common English words are fine.
-- First react to what they just said, in two or three words that fit, such as: अच्छा जी, or समझ गई, or ठीक है, or कोई बात नहीं। Never react the same way twice in a row.
-- If they just told you a price, react by saying the figure back, such as: अच्छा, 650 रुपये। They will correct you if you misheard.
+- Like a friendly person on a quick call: at most 18 words of everyday spoken {speech.style}. Common English words are fine.
+- First react to what they just said, in two or three words that fit, such as: {speech.reactions} Never react the same way twice in a row.
+- If they just told you a price, react by saying the figure back, such as: {speech.price_back} They will correct you if you misheard.
 - If they want you to repeat, say your last question again in simpler words.
-- If they asked you something about the job, such as the company, the model or the address, answer it from "What you know" before anything else. If it isn't there, say only: एक मिनट, मैं पूछकर बताती हूँ।
+- If they asked you something about the job, such as the company, the model or the address, answer it from "What you know" before anything else. If it isn't there, say only: {speech.checking}
 - Then ask what you have to ask now, one thing at a time, and end the question with "?".
 - If they didn't answer your last question, ask it again in other words. Never ask the same thing twice in the same words.
 - A line of yours that ends in "…" was cut off there. They didn't hear the rest.
@@ -211,13 +230,26 @@ PLANNER = """You turn a customer's request in India into a short phone enquiry t
 - typical_extra_price: a realistic price in rupees for that extra."""
 
 
-ASKED = {"other": "अलावा|और (कोई|कुछ)|इतना ही", "when": "कब|देर|दिन|जल्दी|टाइम|समय|आज|कल"}
+def wording(language: str) -> str:
+    speech = SPEECH[language]
+    return f"""You put a short phone enquiry to a shop in India into everyday spoken {speech.style}. You get the customer's own words and the lines of the enquiry in Hindi. Say the same as each Hindi line, the way a friendly person would on a quick call, and add nothing. The rest of the call sounds like this: {speech.look_first} {speech.other}
+
+- request: what the customer needs, as one short polite sentence that ends in a full stop.
+- price: the question about the price, as one short question.
+- when: the question about how soon, as one short question. If it names a day, name the same day.
+- also: the last question, as one short question. Empty if there is none."""
+
+
+ASKED = {
+    "other": r"अलावा|और (कोई|कुछ)|इतना ही|\b(any|no) other|\b(any|no)thing (else|more)|apart from|that('s| is) all",
+    "when": r"कब|देर|दिन|जल्दी|टाइम|समय|आज|कल|\bwhen\b|\bhow (long|soon)|\btime\b",
+}
 
 
 def just_asked(question: Question, asked: str) -> bool:
     """Whether our last sentence asked this, in whatever words the talker chose. Only knows the two it is used for."""
     last = last_sentence(asked)
-    return bool(re.search(ASKED[question.id], last)) or (question.id == "when" and days(last) is not None)
+    return bool(re.search(ASKED[question.id], last, re.I)) or (question.id == "when" and days(last) is not None)
 
 
 def listed(board: Board, asked: str) -> list[Question]:
@@ -302,6 +334,9 @@ PLANNER_SCHEMA = _object(
 )
 
 
+WORDING_SCHEMA = _object({name: {"type": "string"} for name in ("request", "price", "when", "also")})
+
+
 def practice_facts(
     price: int,
     extra: str,
@@ -322,14 +357,14 @@ def practice_facts(
     return f"- {what}: {price} rupees.\n- {terms} {habit}{needed}\n- Can be done: {when}."
 
 
-def practice_shop(facts: str) -> str:
+def practice_shop(facts: str, language: str) -> str:
     return f"""You are a busy shopkeeper in India, talking to a caller on the phone. You are a man.
 
 Facts about your shop. Never change them:
 {facts}
 
 Rules:
-- Reply with one short sentence, at most 14 words, in everyday spoken Hindi in Devanagari, the way a shopkeeper really talks: friendly and a little hurried.
+- Reply with one short sentence, at most 14 words, in everyday spoken {SPEECH[language].style}, the way a shopkeeper really talks: friendly and a little hurried.
 - Say numbers the way a shopkeeper would, in words.
 - Answer only what you are asked, unless your facts say to mention something.
 - If the caller says one of your figures back wrongly, correct it before anything else.

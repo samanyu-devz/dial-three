@@ -1,7 +1,8 @@
 """End-to-end test: real speech, real models, AI shopkeepers. Spends Sarvam credits.
 
-    python -m tests.practice          all five sessions (ten calls)
+    python -m tests.practice          the five sessions in Hindi (ten calls)
     python -m tests.practice 1        just the first
+    python -m tests.practice 6 7      a Hindi and a Tamil shop, with each in turn bringing up the charge
 
 In every session shop A brings up an extra charge by itself. Shop B only mentions it if asked,
 so B's column fills in only if the question crossed from one live call to the other.
@@ -13,7 +14,7 @@ import statistics
 import sys
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -22,10 +23,10 @@ from pipecat.workers.runner import WorkerRunner
 
 from app.board import Board, Question, amounts
 from app.call import Call, PracticeShop
+from app.languages import HINDI, SPEECH
 from app.planner import OTHER
 from app.prompts import practice_facts
-
-VOICES = {"A": "mani_hi_conversational", "B": "tarun_hi_conversational"}
+from tests.scripted import IN_TAMIL, TAMIL
 
 
 @dataclass
@@ -37,6 +38,7 @@ class Session:
     prices: dict[str, int]
     extras: dict[str, int]
     facts: dict[str, str]
+    languages: tuple[str, str] = (HINDI, HINDI)
 
 
 def session(request, details, ask, extra, a, b, when_a, when_b) -> Session:
@@ -61,21 +63,24 @@ SESSIONS = [
     session("घर के RO की सर्विस करवानी है।", ["home RO water purifier"], "सर्विस का कितना लगेगा?",
             "Filter change", (500, 700), (450, 850), "today", "tomorrow"),
 ]  # fmt: skip
+SESSIONS += [replace(SESSIONS[0], languages=pair) for pair in ((HINDI, "ta-IN"), ("ta-IN", HINDI))]
 
 
 async def play(number: int, plan: Session) -> dict:
     board = Board(
         plan.request, plan.details,
         [Question("price", "Price", plan.ask, "price"), Question("when", "When", "कब तक हो जाएगा?", "when"), OTHER],
-        list(VOICES),
+        ["A", "B"],
     )  # fmt: skip
+    board.wording = {"ta-IN": IN_TAMIL | {"other": TAMIL.other}}
     runner = WorkerRunner(handle_sigint=False)
     calls, shopkeepers = [], []
-    for shop, voice in VOICES.items():
+    for n, (shop, language) in enumerate(zip(board.shops, plan.languages, strict=True)):
+        board.shops[shop].language = language
         room = f"practice-{uuid.uuid4().hex[:10]}"
         calls.append(Call(board, shop, room))
         await calls[-1].start(runner)
-        shopkeepers.append(PracticeShop(room, plan.facts[shop], voice))
+        shopkeepers.append(PracticeShop(room, plan.facts[shop], SPEECH[language].shopkeepers[n], language))
         await shopkeepers[-1].start(runner)
     started = time.monotonic()
     try:
@@ -114,7 +119,7 @@ async def main() -> None:
     logger.remove()
     logger.add(sys.stderr, level="INFO", format="{time:HH:mm:ss} {message}",
                filter=lambda r: r["name"].startswith(("app", "tests", "__main__")) or r["level"].no >= 30)  # fmt: skip
-    chosen = [int(n) for n in sys.argv[1:]] or range(1, len(SESSIONS) + 1)
+    chosen = [int(n) for n in sys.argv[1:]] or range(1, 6)
     results = []
     for number in chosen:
         logger.info(f"=== session {number}: {SESSIONS[number - 1].request}")

@@ -1,0 +1,92 @@
+"""What our caller says in each language a shop can be called in.
+
+The board, its rules and the reader know Hindi and English. A shop called in any other language is read through an
+English translation. So one more language takes an entry here, its nods in call.py, its words for hundreds and thousands
+in board.py, and a speaker to check them.
+"""
+
+from dataclasses import dataclass
+
+HINDI = "hi-IN"  # what every question is written in first
+
+
+@dataclass(frozen=True)
+class Speech:
+    style: str  # how the models are told to write it
+    caller: str  # our voice
+    shopkeepers: tuple[str, str, str]  # the AI shopkeepers' voices
+    knows_pauses: bool  # whether Smart Turn was trained on it, and can tell a finished sentence from a pause
+
+    # Said word for word. Every question must end in "?", or the call takes our line for left hanging.
+    opening: str
+    closing: str
+    ok: str
+    still_there: str
+    hold: str
+    again: str
+    look_first: str
+    other: str
+    how_much_that: str
+
+    # {} is what a charge is called: in Hindi for a Hindi call, in English for any other.
+    charge: str  # neutral, so it doesn't invite one
+    part: str  # charged only if it turns out to be needed
+    and_part: str
+    how_much: str
+    about: str
+
+    # Examples in the talker's prompt.
+    reactions: str
+    price_back: str
+    checking: str
+
+
+SPEECH = {
+    HINDI: Speech(
+        style="Hindi in Devanagari",
+        caller="aparna_hi_customer",
+        shopkeepers=("mani_hi_conversational", "tarun_hi_conversational", "shubh_hi_customer"),
+        knows_pauses=True,
+        opening="नमस्ते जी, मैं एक ग्राहक की AI असिस्टेंट बोल रही हूँ, और ये कॉल रिकॉर्ड हो रही है।",
+        closing="बहुत शुक्रिया जी, मैं उनको बता देती हूँ। नमस्ते!",
+        ok="ठीक है जी।",
+        still_there="हैलो जी, आवाज़ आ रही है?",
+        hold="बस एक मिनट जी, मैं पूछ रही हूँ।",
+        again="माफ़ कीजिए, एक बार फिर बताइए।",
+        look_first="चेक करने का कितना लगेगा?",
+        other="इसके अलावा और कोई चार्ज तो नहीं लगेगा?",
+        how_much_that="उसका कितना लगेगा?",
+        charge="{} इसी में शामिल है, या उसका अलग से लगेगा?",
+        part="अगर {} की ज़रूरत पड़ी, तो उसका कितना लगेगा?",
+        and_part="और {} का कितना लगेगा?",
+        how_much="{} का कितना लगेगा?",
+        about="{} के बारे में बताएँगे?",
+        reactions="अच्छा जी, or समझ गई, or ठीक है, or कोई बात नहीं।",
+        price_back="अच्छा, 650 रुपये।",
+        checking="एक मिनट, मैं पूछकर बताती हूँ।",
+    ),
+    "ta-IN": Speech(
+        style="Tamil in Tamil script, the way people talk in Chennai and not the way they write, with English words in "
+        "English letters",
+        caller="nila_ta_customer",
+        shopkeepers=("arun_ta_customer", "ilango_ta_customer", "gokul_ta_narration"),
+        knows_pauses=False,
+        opening="வணக்கம்ங்க, நான் ஒரு கஸ்டமரோட AI assistant பேசுறேன், இந்த call record ஆகுது.",
+        closing="ரொம்ப நன்றிங்க, நான் அவங்க கிட்ட சொல்லிடுறேன். வணக்கம்!",
+        ok="சரிங்க.",
+        still_there="ஹலோ, நான் பேசுறது கேக்குதா?",
+        hold="ஒரு நிமிஷம்ங்க, நான் கேட்டுட்டு இருக்கேன்.",
+        again="மன்னிச்சுக்கோங்க, இன்னொரு தடவை சொல்லுங்க.",
+        look_first="Check பண்றதுக்கு எவ்வளவு ஆகும்?",
+        other="இதை தவிர வேற ஏதாவது charge இருக்கா?",
+        how_much_that="அதுக்கு எவ்வளவு ஆகும்?",
+        charge="{} இதுலயே வந்துடுமா, இல்ல அதுக்கு தனியா ஆகுமா?",
+        part="ஒருவேளை {} தேவைப்பட்டா, அதுக்கு எவ்வளவு ஆகும்?",
+        and_part="அப்புறம் {} எவ்வளவு ஆகும்?",
+        how_much="{} எவ்வளவு ஆகும்?",
+        about="{} பத்தி சொல்றீங்களா?",
+        reactions="சரிங்க, or புரிஞ்சுது, or ஓகேங்க, or பரவாயில்ல.",
+        price_back="சரி, 650 ரூபாய்.",
+        checking="ஒரு நிமிஷம், நான் கேட்டுட்டு சொல்றேன்.",
+    ),
+}

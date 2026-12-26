@@ -1,4 +1,4 @@
-"""The Sarvam requests outside a call's pipeline: strict JSON, a quick decision, and a voice note to text."""
+"""The Sarvam requests outside a call's pipeline: strict JSON, a quick decision, a translation, a voice note to text."""
 
 import asyncio
 import json
@@ -71,6 +71,25 @@ async def decide(state: dict, **questions: dict) -> dict[str, str]:
             except (httpx.HTTPError, ValueError, KeyError) as error:
                 logger.warning(f"attempt {attempt} at a decision failed: {error!r}")
     raise SarvamError("no decision")
+
+
+async def translate(text: str, language: str) -> str:
+    """What was said in another Indian language, in English. Mayura leaves figures as they are."""
+    async with httpx.AsyncClient(timeout=4) as http:
+        for attempt in (1, 2):
+            try:
+                response = await http.post(
+                    f"{URL}/translate",
+                    headers={"api-subscription-key": os.environ["SARVAM_API_KEY"]},
+                    json={
+                        "input": text, "source_language_code": language, "target_language_code": "en-IN",
+                        "model": "mayura:v1",
+                    },
+                )  # fmt: skip
+                return response.raise_for_status().json()["translated_text"]
+            except (httpx.HTTPError, ValueError, KeyError) as error:
+                logger.warning(f"attempt {attempt} at a translation failed: {error!r}")
+    raise SarvamError("no translation")
 
 
 async def transcribe(audio: bytes, content_type: str) -> str:

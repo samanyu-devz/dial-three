@@ -19,7 +19,8 @@ from pipecat.processors.frame_processor import FrameDirection
 
 from app import prompts
 from app.board import Board, Question
-from app.call import MAX_STALLED, Call, Ear, LivePrompt
+from app.call import MAX_STALLED, Call, Ear, LivePrompt, cuts_in
+from app.languages import HINDI, SPEECH
 from app.planner import OTHER
 from app.sarvam import SarvamError
 from tests.scripted import answer, condition, found
@@ -27,16 +28,20 @@ from tests.scripted import answer, condition, found
 
 @pytest.fixture
 def calls(monkeypatch):
-    """Two calls sharing a board, with nothing connected. `replies` is what the reader will report next."""
+    """Two calls sharing a board, with nothing connected. `replies` is what the reader will report next.
+
+    Shop A speaks Hindi, and so does shop B unless told otherwise.
+    """
     for name in ("SARVAM_API_KEY", "LIVEKIT_API_KEY"):
         monkeypatch.setenv(name, "test")
     monkeypatch.setenv("LIVEKIT_API_SECRET", "s" * 32)
     monkeypatch.setenv("LIVEKIT_URL", "wss://example.invalid")
 
-    async def build():
+    async def build(language=HINDI):
         board = Board(
             "AC की सर्विस करवानी है।", ["1.5 ton"], [Question("price", "Price", "कितना लगेगा?", "price")], ["A", "B"]
         )
+        board.shops["B"].language = language
         made = {}
         for shop in board.shops:
             call = made[shop] = Call(board, shop, f"room-{shop}")
@@ -87,7 +92,13 @@ def test_both_models_read_a_half_worked_out_figure_right(calls):
         await a._read("सवा 200 रुपये")
         assert board.total("A")[0] == 225 and a.talk[-1]["text"] == "225 रुपये"
 
-        prompt, seen = LivePrompt(lambda _: "rules"), []
+        def written(system):
+            async def write(_):
+                return system
+
+            return write
+
+        prompt, seen = LivePrompt(written("rules"), "ok"), []
 
         async def push(frame, direction):
             seen.append(frame)
@@ -97,10 +108,10 @@ def test_both_models_read_a_half_worked_out_figure_right(calls):
         await prompt.process_frame(LLMContextFrame(context), FrameDirection.DOWNSTREAM)
         assert [m["content"] for m in seen[0].context.messages] == ["rules", "कितना?", "225 रुपये"]
 
-        done = LivePrompt(lambda _: "")
+        done = LivePrompt(written(""), "ok")
         done.push_frame = push
         await done.process_frame(LLMContextFrame(context), FrameDirection.DOWNSTREAM)
-        assert seen[1].text == prompts.OK, "with nothing left to ask, the model isn't called at all"
+        assert seen[1].text == "ok", "with nothing left to ask, the model isn't called at all"
 
     asyncio.run(run())
 
@@ -111,7 +122,7 @@ def test_call_ends_only_when_everything_is_known(calls):
         a.replies = [found([price(600, "600 लगेगा")])]
         await a._read("600 लगेगा")
         assert [type(f) for f in a.sent] == [InterruptionFrame, TTSSpeakFrame, EndFrame]
-        assert a.sent[1].text == prompts.CLOSING and not a.sent[1].interruptible
+        assert a.sent[1].text == SPEECH[HINDI].closing and not a.sent[1].interruptible
         assert not board.shops["A"].live and board.shops["B"].live
 
     asyncio.run(run())
@@ -421,7 +432,8 @@ def test_prompts_describe_the_fields_in_the_order_of_their_schema():
             yield from fields(inner)
 
     reader = prompts.reader_schema(Board("", [], [Question("price", "Price", "", "price")], []), "")
-    for prompt, schema in ((prompts.READER, reader), (prompts.PLANNER, prompts.PLANNER_SCHEMA)):
+    in_tamil = prompts.wording("ta-IN"), prompts.WORDING_SCHEMA
+    for prompt, schema in ((prompts.READER, reader), (prompts.PLANNER, prompts.PLANNER_SCHEMA), in_tamil):
         place = 0
         for name in fields(schema):
             described = re.compile(rf"\b{name}\b[:,]").search(prompt, place)
@@ -441,7 +453,7 @@ def test_a_call_that_is_going_nowhere_is_ended(calls):
         for _ in range(MAX_STALLED):
             assert board.shops["A"].live
             await a._read("हाँ जी")
-        assert not board.shops["A"].live and a.sent[-2].text == prompts.CLOSING
+        assert not board.shops["A"].live and a.sent[-2].text == SPEECH[HINDI].closing
 
     asyncio.run(run())
 
@@ -488,3 +500,116 @@ def test_a_clip_holds_the_reply_with_a_second_before_it():
         assert len(ear.take()) == 44, "nothing left over for the next reply"
 
     asyncio.run(run())
+
+
+ASKED_IN_TAMIL, SAID_IN_TAMIL = "Service எவ்வளவு ஆகும்?", "600 ரூபாய் ஆகும், gas தனி."
+IN_ENGLISH = {ASKED_IN_TAMIL: "How much is the service?", SAID_IN_TAMIL: "It will be 600 rupees, gas is extra."}
+TAMIL_TALK = [{"role": "assistant", "content": ASKED_IN_TAMIL}, {"role": "user", "content": SAID_IN_TAMIL}]
+
+
+@pytest.fixture
+def translated(monkeypatch):
+    """What was sent off to be translated."""
+    sent = []
+
+    async def translate(text, language):
+        sent.append((text, language))
+        return IN_ENGLISH[text]
+
+    monkeypatch.setattr("app.call.translate", translate)
+    return sent
+
+
+def test_a_tamil_shop_is_read_in_english(calls, translated):
+    async def run():
+        board, _, b = await calls("ta-IN")
+        board.questions["when"] = Question("when", "When", "", "when")
+        system = await b._instructions(TAMIL_TALK)
+        assert "Ask this now:\n- When பத்தி" in system, "the talker already knows the price, before the reader does"
+
+        async def reader(reply, asked):
+            assert (reply, asked) == (IN_ENGLISH[SAID_IN_TAMIL], IN_ENGLISH[ASKED_IN_TAMIL])
+            return found([price(600, "600 rupees")], [{**GAS, "quote": "gas is extra"}])
+
+        b._ask_reader = reader
+        b.talk.append({"who": "caller", "text": ASKED_IN_TAMIL})
+        await b._read(SAID_IN_TAMIL)
+        assert b.talk[-1] == {"who": "shop", "text": SAID_IN_TAMIL, "english": IN_ENGLISH[SAID_IN_TAMIL]}
+        assert board.shops["B"].own_words == [SAID_IN_TAMIL] and board.total("B")[0] == 600
+        assert prompts.charge_question("गैस") in prompts.caller(board, "A", []), "and the Hindi shop is asked in Hindi"
+        assert sorted(translated) == [(line, "ta-IN") for line in sorted(IN_ENGLISH)], "each line once"
+
+    asyncio.run(run())
+
+
+def test_the_talker_goes_by_the_english_too(calls, translated, monkeypatch):
+    """A figure is a figure in any language, but a yes isn't."""
+    asked, yes = "நாளைக்குள்ள முடியுமா?", "ஆமாங்க, முடிஞ்சிடும்."
+    monkeypatch.setitem(IN_ENGLISH, asked, "Can it be done by tomorrow?")
+    monkeypatch.setitem(IN_ENGLISH, yes, "Yes, it will be done.")
+
+    async def run():
+        board, _, b = await calls("ta-IN")
+        board.questions["when"] = Question("when", "When", "", "when")
+        board.hear("B", "600 rupees")
+        board.record("B", "price", "₹600", "600 rupees", 600)
+        talk = [{"role": "assistant", "content": asked}, {"role": "user", "content": yes}]
+        assert await b._instructions(talk) == "", "or it asks again what they have just answered"
+
+    asyncio.run(run())
+
+
+def test_a_hindi_shop_needs_no_translation(calls, translated):
+    async def run():
+        board, a, _ = await calls("ta-IN")
+        await a._instructions([{"role": "assistant", "content": "कितना लगेगा?"}, {"role": "user", "content": "600"}])
+        a.replies = [found([price(600, "600 लगेगा")])]
+        await a._read("600 लगेगा")
+        assert a.talk[0] == {"who": "shop", "text": "600 लगेगा"} and board.total("A")[0] == 600 and not translated
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_without_a_translation_the_call_goes_on(calls, monkeypatch, fails):
+    """It failed, or takes too long for the talker to wait. A figure is a figure in any language."""
+
+    async def translate(text, language):
+        if fails:
+            raise SarvamError
+        await asyncio.sleep(0.2)
+        return IN_ENGLISH[text]
+
+    async def run():
+        board, _, b = await calls("ta-IN")
+        board.questions["when"] = Question("when", "When", "", "when")
+        monkeypatch.setattr("app.call.translate", translate)
+        monkeypatch.setattr("app.call.TRANSLATE_SECS", 0.05)
+        system = await b._instructions(TAMIL_TALK)
+        assert "- When பத்தி" in system.split("Only if")[0], "600 is taken for the price"
+        said = SAID_IN_TAMIL if fails else IN_ENGLISH[SAID_IN_TAMIL]
+        b.replies = [found([price(600, said)])]
+        await b._read(SAID_IN_TAMIL)
+        assert board.shops["B"].heard == [said] and board.total("B")[0] == 600
+
+    asyncio.run(run())
+
+
+def test_what_is_not_theirs_to_say_is_not_translated(calls, translated):
+    async def run():
+        _, _, b = await calls("ta-IN")
+        note = prompts.customer_says("Which company?", "வோல்டாஸ்")
+        assert await b._instructions([TAMIL_TALK[0], {"role": "user", "content": note}]), "or nobody passes it on"
+        assert translated == [(ASKED_IN_TAMIL, "ta-IN")]
+        assert await b._english("600") == "600" and len(translated) == 1
+        assert await b._english(f"{ASKED_IN_TAMIL}…") == "How much is the service?…", "they didn't hear the rest"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words, stops_us",
+    [("हाँ जी", False), ("ஆமா, சரிங்க", False), ("ம்ம்", False), ("இருங்க, customer வந்திருக்காங்க", True)],
+)
+def test_a_nod_does_not_stop_us_in_either_language(words, stops_us):
+    assert cuts_in(words) == stops_us

@@ -1,10 +1,12 @@
 import json
+import re
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import planner, server
+from app.languages import HINDI, SPEECH
 from tests import scripted
 
 NAMES = ["Sharma Cooling", "Cool Point", "Verma AC"]
@@ -22,8 +24,9 @@ def client(monkeypatch):
     assert not server.sessions
 
 
-def start(client) -> str:
-    response = client.post("/api/requests", json={"text": "1.5 ton AC service", "shops": NAMES})
+def start(client, languages=(HINDI, HINDI, HINDI)) -> str:
+    body = {"text": "1.5 ton AC service", "shops": NAMES, "languages": languages}
+    response = client.post("/api/requests", json=body)
     assert response.status_code == 201
     return f"/api/requests/{response.json()['id']}"
 
@@ -41,8 +44,10 @@ def wait_for(url, ready) -> dict:
     raise AssertionError(json.dumps(view, ensure_ascii=False, indent=1))
 
 
-def test_three_calls_fill_one_table(client):
-    url = start(client)
+@pytest.mark.parametrize("language", SPEECH)
+def test_three_calls_fill_one_table(client, language):
+    """The same one, whichever language the second shop is called in."""
+    url = start(client, [HINDI, language, HINDI])
     for n in range(3):
         assert client.post(f"{url}/shops/{n}/practice").status_code == 204
     wait_for(url, lambda v: v["shops"][1]["asks"])
@@ -60,10 +65,30 @@ def test_three_calls_fill_one_table(client):
     assert third["late"] == 1 and done["within"] == 1
     assert done["best"] == NAMES[1] and done["in_case"]["pipe"] == {"best": NAMES[1], "total": 1100}
 
+    assert [shop["language"] for shop in done["shops"]] == [HINDI, language, HINDI]
+    translated = [line for line in second["talk"] if line.get("english")]
+    assert len(translated) == (0 if language == HINDI else len(second["talk"]))
+
     turn = first["cells"]["price"]["turn"]
     clip = client.get(f"{url}/shops/0/clips/{turn}.wav")
     assert clip.headers["content-type"] == "audio/wav" and clip.content[:4] == b"RIFF"
     assert client.get(f"{url}/shops/0/clips/99.wav").status_code == 404
+
+
+def test_a_tamil_shop_and_its_ai_shopkeeper_speak_tamil(client, monkeypatch):
+    languages, made = [HINDI, "ta-IN", HINDI], []
+    monkeypatch.setattr(scripted.NoPracticeShop, "__init__", lambda _, room, facts, *voice: made.append(voice))
+    url = start(client, languages)
+    link = state(url)["shops"][1]["link"]
+    assert client.get(f"/api/shops/{link}").json()["language"] == "ta-IN"
+    for n in range(3):
+        client.post(f"{url}/shops/{n}/practice")
+    assert made == [(SPEECH[language].shopkeepers[n], language) for n, language in enumerate(languages)]
+
+
+def test_the_page_offers_every_language_we_can_call_in():
+    page = (server.WEB / "index.html").read_text(encoding="utf8")
+    assert set(re.findall(r'<option value="(\w\w-IN)">', page)) == set(SPEECH)
 
 
 def test_the_customer_can_correct_how_soon_they_need_it(client):
@@ -103,6 +128,7 @@ def test_bad_requests_are_turned_away(client, monkeypatch):
 
     assert send(text="AC") == 422 and send(text="x" * 401) == 422
     assert send(shops=NAMES[:2]) == 422 and send(shops=["Same", "Same", "Other"]) == 422
+    assert send(languages=[HINDI, "ta-IN"]) == 422 and send(languages=[HINDI, "ta-IN", "Klingon"]) == 422
     assert client.post("/api/voice-note", content=b"x", headers={"content-type": "text/html"}).status_code == 415
     big = b"x" * (server.MAX_AUDIO_BYTES + 1)
     assert client.post("/api/voice-note", content=big, headers={"content-type": "audio/webm"}).status_code == 413

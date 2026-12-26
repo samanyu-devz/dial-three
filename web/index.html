@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#f3f2fb">
-<meta name="description" content="An AI phones three shops at once in Hindi and puts their answers in one table.">
+<meta name="description" content="An AI phones three shops at once in Hindi or Tamil and puts their answers in one table.">
 <title>Dial Three</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='5' fill='%232b2885'/><g fill='%23ffe45e'><rect x='6' y='7' width='5' height='18'/><rect x='13.5' y='7' width='5' height='18'/><rect x='21' y='7' width='5' height='18'/></g></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wdth,wght@75..125,400..800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wdth,wght@75..125,400..800&family=Anek+Tamil:wdth,wght@75..125,400..800&display=swap">
 <style>
   :root {
     --paper: #f3f2fb; --ink: #1b1650; --board: #2b2885; --deep: #1d1a63; --pale: #d3d1f7; --lit: #ffe45e; --red: #c8102e;
@@ -19,8 +19,8 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; color: var(--ink); background: var(--paper); font: 400 1.0625rem/1.45 "Anek Devanagari", system-ui, sans-serif; }
-  button, input, textarea { font: inherit; color: inherit; }
+  body { margin: 0; color: var(--ink); background: var(--paper); font: 400 1.0625rem/1.45 "Anek Devanagari", "Anek Tamil", system-ui, sans-serif; }
+  button, input, textarea, select { font: inherit; color: inherit; }
   button, .button { cursor: pointer; border: 0; border-radius: 6px; padding: .72rem 1.1rem .5rem; font-weight: 600; background: var(--board); color: #fff; text-decoration: none; }
   button:hover, .button:hover { background: var(--ink); }
   button:disabled { opacity: .65; cursor: progress; }
@@ -56,10 +56,12 @@
   .examples button { background: none; color: var(--board); border: 2px solid var(--board); border-radius: 99px; padding: .32rem .9rem .1rem; }
   .examples button:hover { background: var(--board); color: #fff; }
   .names { display: grid; grid-template-columns: repeat(3, 1fr); border: 0; padding: 0; margin: 0 0 1rem; }
-  .names input { width: calc(100% + 3px); min-width: 0; border: 3px solid var(--board); border-radius: 0; background: #fff; padding: .55rem .8rem .3rem; }
-  .names input:first-of-type { border-radius: 8px 0 0 8px; }
-  .names input:last-of-type { width: 100%; border-radius: 0 8px 8px 0; }
-  .names input:focus-visible { position: relative; outline-offset: 0; }
+  .names input, .names select { width: calc(100% + 3px); min-width: 0; border: 3px solid var(--board); border-radius: 0; background: #fff; padding: .55rem .8rem .3rem; }
+  .names select { margin-top: -3px; padding: .4rem .5rem .15rem .55rem; background: color-mix(in srgb, var(--board) 11%, #fff); color: var(--board); font-weight: 600; cursor: pointer; }
+  .names :last-of-type { width: 100%; }
+  .names input:first-of-type { border-top-left-radius: 8px; } .names input:last-of-type { border-top-right-radius: 8px; }
+  .names select:first-of-type { border-bottom-left-radius: 8px; } .names select:last-of-type { border-bottom-right-radius: 8px; }
+  .names :focus-visible { position: relative; outline-offset: 0; }
   .go { width: 100%; border-radius: 8px; font-size: 1.4rem; font-weight: 700; padding: 1.05rem 1.5rem .78rem; background: var(--red); }
   .go:hover { background: var(--pressed); }
   .problem { color: var(--red); font-weight: 600; margin: .75rem 0 0; background: #fff; padding: .6rem .8rem .4rem; border-radius: 6px; }
@@ -107,8 +109,10 @@
   .say { width: fit-content; max-width: 95%; margin: 0 0 .4rem; padding: .45rem .75rem 0; border: 0 solid transparent; border-bottom-width: .2rem; border-radius: 12px; line-height: 1.45; }
   .ours { background: var(--deep); border-bottom-left-radius: 2px; }
   .theirs { background: #fff; color: var(--ink); margin-left: auto; border-bottom-right-radius: 2px; }
+  .say small { display: block; font-size: .92em; color: color-mix(in srgb, currentColor 78%, transparent); }
   /* Cut just short of the last line's end, because marks above the next line reach up into it. */
   #live .say { --lines: 3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); max-height: calc(var(--lines) * 1.45em + .4em); overflow: hidden; }
+  #live .say:has(small) { --lines: 6; } /* what was said, and the same in English */
   #live .say:last-child { animation: said .3s ease-out; }
   .qr { display: block; width: min(100%, 10.5rem); background: #fff; border-radius: 8px; }
   .do { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
@@ -221,7 +225,9 @@
     #asks input { flex-basis: 10rem; }
   }
   @media (max-width: 30rem) {
-    #live .say { --lines: 4; }
+    #live .say, #live .say:has(small) { --lines: 4; }
+    #live .say:has(small) span { display: none; } /* no room for both */
+    #live .say small { display: inline; font-size: inherit; color: inherit; }
     #live .say:not(:last-child) { display: none; }
     #live td { min-height: 6.6rem; }
     .names input { padding-left: .5rem; padding-right: .3rem; }
@@ -244,7 +250,7 @@
     <section class="pitch" data-when="start">
       <div>
         <h1><span>One question.</span> <span>Three shops.</span> <span>One clear answer.</span></h1>
-        <p class="lead">An AI phones all three at the same time, in Hindi. If one shop mentions a charge you didn’t know about, it asks the other two before they hang up.</p>
+        <p class="lead">An AI phones all three at the same time, in Hindi or Tamil. If one shop mentions a charge you didn’t know about, it asks the other two before they hang up.</p>
       </div>
       <form id="request">
         <label for="text">What do you need?</label>
@@ -263,6 +269,9 @@
           <input aria-label="First shop" value="Shop 1" required maxlength="40">
           <input aria-label="Second shop" value="Shop 2" required maxlength="40">
           <input aria-label="Third shop" value="Shop 3" required maxlength="40">
+          <select aria-label="Language of the first shop"><option value="hi-IN">in Hindi</option><option value="ta-IN">in Tamil</option></select>
+          <select aria-label="Language of the second shop"><option value="hi-IN">in Hindi</option><option value="ta-IN">in Tamil</option></select>
+          <select aria-label="Language of the third shop"><option value="hi-IN">in Hindi</option><option value="ta-IN">in Tamil</option></select>
         </fieldset>
         <button class="go">Call three shops</button>
         <p class="problem" id="problem" role="alert"></p>
@@ -305,7 +314,7 @@
 
   <footer data-when="start">
     <p>It says it’s an AI, it never bargains or books, and recordings are deleted within an hour.</p>
-    <p>Made with Sarvam: Saaras hears, Sarvam 105B thinks, Prism decides and Bulbul speaks.</p>
+    <p>Made with Sarvam: Saaras hears, Mayura translates, Sarvam 105B thinks, Prism decides and Bulbul speaks.</p>
   </footer>
 </div>
 
@@ -329,10 +338,12 @@ const list = (names, type = 'conjunction') => new Intl.ListFormat('en-IN', { typ
 const inSentence = (label) => label.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase()) // but not GST
 const inTime = (days) => ['today', 'by tomorrow'][days] ?? `within ${days} days`
 const onDay = (days) => ['today', 'tomorrow'][days] ?? `in ${days} days`
+const nameOf = (language) => new Intl.DisplayNames('en', { type: 'language' }).of(language.split('-')[0]) // "Tamil" for ta-IN
 const needed = (days) => (days === null ? 'No rush' : `Needed ${inTime(days)}`)
 const NEVER = 999 // how late the board calls a shop that never says when
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 const STATES = { ringing: 'Ringing', connecting: 'Connecting', talking: 'On the phone', done: 'Call ended', skipped: 'Didn’t answer', failed: 'Couldn’t connect' }
+const SPOKEN = { talking: 'Speaking', done: 'Spoke' } // instead, once the shops don't all speak the same language
 
 async function send(path, options = {}) {
   const response = await fetch(path, { method: 'POST', ...options })
@@ -353,8 +364,8 @@ $('request').addEventListener('submit', async (event) => {
   go.disabled = true
   go.textContent = 'Working out what to ask'
   try {
-    const shops = [...document.querySelectorAll('.names input')].map((input) => input.value)
-    const { id } = await send('/api/requests', json({ text: $('text').value, shops }))
+    const [shops, languages] = ['input', 'select'].map((tag) => [...document.querySelectorAll(`.names ${tag}`)].map((node) => node.value))
+    const { id } = await send('/api/requests', json({ text: $('text').value, shops, languages }))
     location.hash = id
   } catch (error) {
     $('problem').textContent = explain(error)
@@ -526,18 +537,20 @@ function draw() {
   $('practice').textContent = shops.every((shop) => shop.state === 'ringing') ? 'Let AI shopkeepers answer' : 'Let AI answer the rest'
   $('hint').hidden = !shops.some((shop) => shop.total !== null)
   $('live').hidden = over
+  const mixed = shops.some((shop) => shop.language !== shops[0].language)
+  const doing = ({ state, language }) => (mixed && SPOKEN[state] ? `${SPOKEN[state]} ${nameOf(language)}` : STATES[state])
 
   shops.forEach((shop, n) => {
     const th = put($('shops'), `shop${n}`, 'th', [shop.state, shop.practice], () => [el('div', { className: `shop ${shop.state}` },
       receiver(), el('b', { textContent: shop.name }), el('time'),
-      el('small', { textContent: STATES[shop.state] + (shop.practice ? ', AI shopkeeper' : '') }))])
+      el('small', { textContent: doing(shop) + (shop.practice ? ', AI shopkeeper' : '') }))])
     th.scope = 'col'
     th.setAttribute('role', 'columnheader')
 
     const lines = shop.talk.slice(-2)
     put($('live'), `live${n}`, 'td', [shop.state, lines], () => {
       if (shop.state === 'ringing') return invitation(shop, n)
-      if (lines.length) return lines.map(say)
+      if (lines.length) return lines.map((line) => say(line, shop.language))
       return shop.state === 'talking' ? [el('p', { className: 'say ours', textContent: 'Our AI is saying who it is and what you need.' })] : []
     }).setAttribute('role', 'cell')
 
@@ -589,14 +602,15 @@ function draw() {
     put($('asks'), `ask${n}`, 'form', shop.asks, (node) => askForm(node, shop, n))
   })
 
-  shops.forEach((shop, n) => put($('talks'), `talk${n}`, 'section', shop.talk, () => [el('h3', { textContent: shop.name }), ...shop.talk.map(say)]))
+  shops.forEach((shop, n) => put($('talks'), `talk${n}`, 'section', shop.talk, () => [el('h3', { textContent: shop.name }), ...shop.talk.map((line) => say(line, shop.language))]))
   if (over) news.push(headline, because)
   if (news.length && url) $('news').textContent = news.join(' ')
   tick()
 }
 
-const say = ({ who, text }) => el('p', { className: who === 'caller' ? 'say ours' : 'say theirs' },
-  el('b', { textContent: who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang: 'hi', textContent: text }))
+const say = ({ who, text, english }, lang = 'hi') => el('p', { className: who === 'caller' ? 'say ours' : 'say theirs' },
+  el('b', { textContent: who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang, textContent: text }),
+  ...(english ? [el('small', { textContent: english })] : []))
 
 /** Which shops on the phone have yet to answer something another shop brought up. */
 const stillToAsk = ({ id, raised_by }) => state.shops.flatMap((shop, n) =>
@@ -708,7 +722,7 @@ function cell(question, shop, n, cord) {
   else if (question.kind !== 'info' && amount) words = rupees(amount)
   else if (question.kind === 'price') words = 'Free'
   else if (question.kind !== 'info') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Costs extra'
-  const heard = el('span', { className: 'quote', lang: 'hi', textContent: `“${quote}”` })
+  const heard = el('span', { className: 'quote', lang: /^[\x00-\x7f]*$/.test(quote) ? 'en' : 'hi', textContent: `“${quote}”` })
   if (!url) return [line(el('span', { className: 'value' }, el('span', { textContent: words }))), heard] // the example has no sound
   const button = el('button', { className: 'value', title: 'Hear them say it' }, el('span', { textContent: words }), el('i', { className: 'play' }, triangle()))
   button.onclick = () => play(button, `${url}/shops/${n}/clips/${turn}.wav`)
