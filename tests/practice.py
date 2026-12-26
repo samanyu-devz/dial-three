@@ -66,7 +66,7 @@ SESSIONS = [
 async def play(number: int, plan: Session) -> dict:
     board = Board(
         plan.request, plan.details,
-        [Question("price", "Price", plan.ask, "price"), Question("when", "When", "कब तक हो जाएगा?"), OTHER],
+        [Question("price", "Price", plan.ask, "price"), Question("when", "When", "कब तक हो जाएगा?", "when"), OTHER],
         list(VOICES),
     )  # fmt: skip
     runner = WorkerRunner(handle_sigint=False)

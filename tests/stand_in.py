@@ -19,12 +19,14 @@ import time
 from collections import Counter, defaultdict
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from livekit import api, rtc
 from openai import AsyncOpenAI
+from pipecat.audio.turn.smart_turn.base_smart_turn import BaseSmartTurn
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.transports.livekit import transport as livekit
 
@@ -39,6 +41,7 @@ SILENCE = 0.5  # seconds of quiet that end a reply
 LINES: dict[int, str] = {}
 MEANING: dict[str, dict] = {}  # what each shopkeeper's line settles, for the reader to find
 ASKS: dict[str, str] = {}  # lines in which the shopkeeper asks the customer something
+DECISIONS = {"shop": "yes", "job": "clear", "needed": "now", "answer": "missing"}
 faults: Counter[str] = Counter()  # how often each should fail: "talker", "reader", "voice", "ears", "hang"
 deleted: list[str] = []
 _count = itertools.count()
@@ -115,7 +118,7 @@ class Room(livekit.LiveKitTransportClient):
 
 
 class Person(Room):
-    """Someone answering on a phone. `replies` says what to answer to a line with certain words in it."""
+    """Someone answering on a phone. `replies` says what to answer when certain words come through."""
 
     def __init__(self, room: str, replies: dict[str, str]):
         super().__init__("", "", room, None, self, "person")
@@ -139,8 +142,9 @@ class Person(Room):
                 if level:
                     line = LINES[level]
                     self.lines.append((line, seconds / (len(line) * LETTER)))
+                    came_through = words({level: seconds})
                     for part, reply in self.replies.items():
-                        if part in line:
+                        if part in came_through:
                             self.say(reply)
                 level, seconds = now, 0.0
             seconds += 0.02
@@ -162,6 +166,14 @@ class Meter(VADAnalyzer):
 
     def _get_smoothed_volume(self, audio: bytes) -> float:
         return 1.0
+
+
+class Ending(BaseSmartTurn):
+    """Takes a sentence for finished unless it trails off in "..."."""
+
+    def _predict_endpoint(self, sound: np.ndarray) -> dict:
+        last = round(float(sound[sound > 0][-1]) * 32768) if sound.any() else 0
+        return {"prediction": int(not LINES.get(last, "").endswith("...")), "probability": 1.0}
 
 
 sarvam = FastAPI()
@@ -234,6 +246,12 @@ async def think(request: Request):
     return StreamingResponse(iter(lines), media_type="text/event-stream")
 
 
+@sarvam.post("/v2/systemone")
+async def decide(request: Request) -> dict:
+    questions = (await request.json())["questions"]
+    return {"answers": {name: {"type": "choice", "choice": DECISIONS[name]} for name in questions}}
+
+
 def failing(service: str) -> bool:
     faults[service] -= 1
     return faults[service] >= 0
@@ -254,13 +272,16 @@ def talker(system: str, talk: list[dict]) -> str:
     """Asks the next open thing, taking whatever it asked last as answered."""
     if "already checking this" in system or talk[-1]["content"] in ASKS:
         return "एक मिनट, मैं पूछकर बताती हूँ।"
-    todo = system.split("Still to ask")[1].split("Rules:")[0]
+    todo = system.split("Ask this now:")[1].split("How to talk:")[0]
     asks = []
-    for label, ask in re.findall(r"^- (.+?): (.+)$", todo, re.M):
+    for ask in re.findall("^- (.+)$", todo, re.M):
+        label = ask.split(":")[0]
         if "Ask how much" in ask:
             ask = f"{label} का कितना लगेगा?"
         elif "once more" in ask:
             ask = f"{label} एक बार फिर बताएँगे?"
+        elif "Say only" in ask:
+            ask = "ठीक है जी।"
         asks.append(ask)
     last = next((line["content"] for line in reversed(talk) if line["role"] == "assistant"), "")
     return next((ask for ask in asks if ask not in last), "ठीक है जी।")
@@ -274,7 +295,7 @@ def shopkeeper(system: str, heard: str) -> str:
     if extra in heard:
         line = f"{extra} का {cost} रुपये।" if cost else f"{extra} इसी में है।"
         means = {extra: (f"₹{cost}", int(cost)) if cost else ("Included", 0)}
-    elif "कब" in heard:
+    elif "तक" in heard:
         line, means = f"{when} तक हो जाएगा।", {"When": (when, None)}
     elif "और कोई चार्ज" in heard:
         line, means = "नहीं जी, बस इतना ही।", {"Other charges": ("None", 0)}
@@ -333,8 +354,10 @@ async def running():
         swap.setattr(call, "SarvamTTSService", Speaking)
         swap.setattr(call, "SarvamLLMService", Thinking)
         swap.setattr(call, "SileroVADAnalyzer", Meter)
+        swap.setattr(call, "LocalSmartTurnAnalyzerV3", Ending)
         swap.setattr(livekit, "LiveKitTransportClient", Room)
         swap.setattr(sarvam_requests, "_client", lambda: client)
+        swap.setattr(sarvam_requests, "URL", f"http://{here}")
         yield
     Room.rooms.clear()
     server.should_exit = True

@@ -22,6 +22,7 @@ def quick(monkeypatch):
     monkeypatch.setattr(stand_in, "LETTER", 0.02)
     monkeypatch.setattr(stand_in, "THINK", 0.1)
     monkeypatch.setattr(stand_in, "SILENCE", 0.3)
+    monkeypatch.setattr(call, "LETTERS_A_SEC", 50)
     monkeypatch.setattr(call, "IDLE_SECS", 3)
     monkeypatch.setattr(call, "REPLY_SECS", 2)
     faults.clear()
@@ -33,7 +34,7 @@ def phone(replies: dict[str, str], act=None) -> tuple[call.Call, Person]:
     async def run():
         questions = [
             Question("price", "Price", "सर्विस का कितना लगेगा?", "price"),
-            Question("when", "When", "कब तक हो जाएगा?"),
+            Question("when", "When", "कब तक हो जाएगा?", "when"),
         ]
         board = Board("1.5 टन AC की सर्विस करवानी है।", ["1.5 ton"], questions, ["A"])
         async with stand_in.running():
@@ -65,9 +66,46 @@ def test_hello_does_not_cut_off_the_line_that_says_we_are_an_ai():
 
     made, person = phone(ANSWERS, act)
     line, share = person.lines[0]
-    assert line == prompts.opening(made.board) and share > 0.95
+    assert line == prompts.opening(made.board)[0] and share > 0.95
     assert settled(made) and made.talk[-1]["text"] == prompts.CLOSING
     assert all(len(clip) < 32000 * 4 for clip in made.clips), "the hello is not part of the first answer"
+
+
+def over_our_question(words: str) -> tuple[call.Call, float]:
+    """Say this while the AI asks the price. Returns how much of the question still came through."""
+
+    async def act(person, made):
+        await person.hears(prompts.opening(made.board)[0])
+        await asyncio.sleep(0.2)
+        person.say(words)
+
+    made, person = phone(ANSWERS | {"एक मिनट": "ठीक है, मैं रुकता हूँ"}, act)
+    return made, dict(person.lines[:2])[prompts.opening(made.board)[1]]
+
+
+def test_a_nod_over_our_line_neither_stops_us_nor_counts_as_an_answer():
+    made, share = over_our_question("हाँ जी")
+    assert share > 0.95 and settled(made)
+    assert "हाँ जी" not in [line["text"] for line in made.talk]
+
+
+def test_real_words_stop_us_and_what_they_missed_is_asked_again():
+    made, share = over_our_question("रुकिए, अभी दुकान पर ग्राहक है")
+    assert share < 0.95 and settled(made)
+    cut = made.said[1]
+    assert cut.endswith("…") and "कितना लगेगा?" not in cut
+    assert "कितना लगेगा?" in made.said[2]
+
+
+def test_a_pause_in_the_middle_of_a_sentence_is_not_the_end_of_it():
+    async def act(person, made):
+        await person.hears(prompts.opening(made.board)[1])
+        person.say("देखिए, वो तो...")
+        await asyncio.sleep(1.2)
+        person.say(PRICE)
+
+    made, _ = phone({"कब तक": WHEN}, act)
+    assert made.board.shops["A"].heard[0].endswith(PRICE) and settled(made)
 
 
 @pytest.mark.parametrize("service, times", [("talker", 3), ("hang", 1), ("voice", 1), ("reader", 2), ("ears", 1)])
@@ -75,7 +113,7 @@ def test_a_failed_service_does_not_leave_the_line_dead(service, times):
     faults[service] = times
     made, person = phone(ANSWERS)
     assert settled(made)
-    assert person.lines[0][0] == prompts.opening(made.board)
+    assert [line for line, _ in person.lines[:2]] == prompts.opening(made.board)
 
 
 def test_a_talker_that_thinks_it_is_done_does_not_go_round_in_circles(monkeypatch):
@@ -83,12 +121,12 @@ def test_a_talker_that_thinks_it_is_done_does_not_go_round_in_circles(monkeypatc
     monkeypatch.setattr(stand_in, "talker", lambda *_: "ठीक है जी।")
     made, person = phone(ANSWERS)
     assert settled(made)
-    assert len(person.lines) <= 5, "the opening, an OK, the second question, an OK and goodbye"
+    assert len(person.lines) <= 6, "the opening's two lines, an OK, the second question, an OK and goodbye"
 
 
 def test_a_silent_shop_is_asked_once_and_then_left():
     _, person = phone({})
-    assert [line for line, _ in person.lines[1:]] == [prompts.STILL_THERE, prompts.CLOSING]
+    assert [line for line, _ in person.lines[2:]] == [prompts.STILL_THERE, prompts.CLOSING]
 
 
 def test_a_question_for_the_customer_holds_the_line():

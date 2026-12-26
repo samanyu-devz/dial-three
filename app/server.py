@@ -183,6 +183,10 @@ class NewRequest(BaseModel):
     shops: Annotated[list[ShortText], Field(min_length=3, max_length=3)]
 
 
+class Needed(BaseModel):
+    within: Annotated[int, Field(ge=0, le=365)] | None  # days from today. None: no rush
+
+
 class Reply(BaseModel):
     answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
@@ -258,6 +262,14 @@ async def events(session_id: str) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/requests/{session_id}/needed", status_code=204)
+async def change_deadline(session_id: str, needed: Needed) -> None:
+    """The customer knows better than we do how soon they need it."""
+    session = _session(session_id)
+    session.board.within = needed.within
+    session.touch()
 
 
 @app.post("/api/requests/{session_id}/shops/{number}/practice", status_code=204)

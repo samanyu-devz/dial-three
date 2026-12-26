@@ -2,10 +2,11 @@
 
 import re
 
-from app.board import Board, Question, tokens
+from app.board import Board, Question, amounts, days, subject, tokens
 
-CLOSING = "जानकारी के लिए बहुत धन्यवाद। नमस्ते!"
-STILL_THERE = "हैलो जी, आप सुन रहे हैं?"
+CLOSING = "बहुत शुक्रिया जी, मैं उनको बता देती हूँ। नमस्ते!"
+OK = "ठीक है जी।"
+STILL_THERE = "हैलो जी, आवाज़ आ रही है?"
 HOLD = "बस एक मिनट जी, मैं पूछ रही हूँ।"
 
 
@@ -13,9 +14,11 @@ def customer_says(question: str, answer: str) -> str:
     return f"(The customer has replied. {question} {answer}. Tell the shopkeeper, then carry on.)"
 
 
-def opening(board: Board) -> str:
+def opening(board: Board) -> list[str]:
+    """Two lines. The first can't be cut off, so everyone hears that we are an AI and the call is recorded."""
     first = next(iter(board.questions.values()))
-    return f"नमस्ते जी, मैं एक ग्राहक की तरफ़ से AI असिस्टेंट बोल रही हूँ। ये कॉल रिकॉर्ड हो रही है। {board.request} {first.ask}"
+    who = "नमस्ते जी, मैं एक ग्राहक की AI असिस्टेंट बोल रही हूँ, और ये कॉल रिकॉर्ड हो रही है।"
+    return [who, f"{board.request} {first.ask}"]
 
 
 def charge_name(spoken: str) -> str:
@@ -28,6 +31,11 @@ def charge_question(name: str) -> str:
     return f"{name} इसी में शामिल है, या उसका अलग से लगेगा?"
 
 
+def part_question(name: str) -> str:
+    """The same for something that is charged only if it turns out to be needed."""
+    return f"अगर {name} की ज़रूरत पड़ी, तो उसका कितना लगेगा?"
+
+
 def next_question(board: Board, shop: str) -> str:
     """The next thing to ask, word for word. The code says it when the talker leaves the line hanging."""
     question, column = board.pending(shop)[0], board.shops[shop]
@@ -38,42 +46,89 @@ def next_question(board: Board, shop: str) -> str:
     return question.ask
 
 
-def caller(board: Board, shop: str) -> str:
-    """Rebuilt before every reply, so a question raised in another call shows up at once."""
+def just_told(question: Question, asked: str, reply: str) -> bool:
+    """Whether their last words seem to answer this. The reader finds out for sure, but only after the talker has spoken.
+
+    A wrong guess costs little, as the question is back on the talker's list one reply later.
+    """
+    if question.kind == "when":  # unless we asked, "एक मिनट" and "अभी" are only manners of speaking
+        named, by_then = days(reply), days(last_sentence(asked))
+        heard_us = by_then is not None and not asked.endswith("…")
+        if heard_us and re.search("हाँ|हां|जाएगा|जाएगी", reply):
+            return True  # "संडे तक मिल जाएगा?" "हाँ मिल जाएगा"
+        return named is not None and (named > 0 or just_asked(question, asked))
+    if question.id == "other":
+        return bool(re.search(ASKED["other"], reply))  # "और कोई चार्ज नहीं है"
+    if question.kind == "info":  # "3 महीने की वारंटी है" names what we were about to ask
+        same = subject(question.ask) & subject(reply)
+        return any(len(word) > 3 and not word.endswith(("गा", "गी", "गे")) for word in same)
+    named = question.kind == "price" or subject(question.spoken) & (subject(reply) | subject(last_sentence(asked)))
+    return bool(named and max(amounts(reply), default=0) >= 10)  # the "एक" in "एक मिनट" is no price
+
+
+def last_sentence(line: str) -> str:
+    """What our line asked, without the price it says back first."""
+    return line.rstrip(" ।").split("।")[-1]
+
+
+def caller(board: Board, shop: str, talk: list[dict]) -> str:
+    """Rebuilt before every reply, so a question raised in another call shows up at once.
+
+    Empty once there is nothing left to say but OK. Left to itself the talker then makes up a question, or agrees to a
+    repair.
+    """
     column = board.shops[shop]
+    asked = next((said["content"] for said in reversed(talk) if said["role"] == "assistant"), "")
+    # A note from us, such as the customer's answer, is in brackets.
+    reply = talk[-1]["content"] if talk and talk[-1]["role"] == "user" and talk[-1]["content"][:1] != "(" else ""
 
     def line(q):
         if q.id in column.unclear:
             return f"- {q.label}: you couldn't make out their answer. Ask them to say it once more."
         if q.id in column.answers:
             return f"- {q.label}: they said it is extra but not how much. Ask how much."
-        return f"- {q.label}: {q.ask}"
+        if q.kind == "maybe" and "जरूरत" in tokens(asked):  # said in full again, the talker takes it for the last one
+            return f"- और {q.spoken} का कितना लगेगा?"
+        return f"- {q.ask}"
 
-    todo = "\n".join(map(line, board.pending(shop))) or "- Nothing. Say only: ठीक है जी।"
+    open_still = [q for q in board.pending(shop) if not just_told(q, asked, reply)]
+    if reply and not open_still and not column.asks and "?" not in reply:
+        return ""
+    # Shown the whole list, it skips ahead. With no way out, it makes something up.
+    now, instead = [*map(line, open_still), *2 * [f"- Nothing. Say only: {OK}"]][:2]
     waiting = (
         f"\nYou are already checking this with the customer, so don't guess: {column.asks}\n" if column.asks else ""
     )
     known = "\n".join(f"- {d}" for d in board.details)
-    return f"""You are an AI assistant on the phone with a shop in India, collecting information for a customer.
+    return f"""You are an AI assistant, on the phone with a shopkeeper in India to find something out for a customer. You are a woman.
 
 What the customer needs: {board.request}
 What you know:
 {known}
 
-Still to ask, in this order. Skip any the shopkeeper has already answered above, unless it says to ask again:
-{todo}
+Ask this now:
+{now}
+Only if they have just told you that, or won't say, ask this instead:
+{instead}
 {waiting}
-Rules:
-- Ask only what is listed under "Still to ask", nothing else. Once they have answered all of it, say only: ठीक है जी।
-- Reply with one short sentence, at most 15 words, in everyday spoken Hindi in Devanagari. Common English words are fine.
-- If they have just told you a price, say the figure back before you ask the next thing, such as: 650 रुपये, ठीक है जी। They will correct you if you misheard.
-- Ask one thing at a time, and end every question with "?". You are a woman, so use feminine verb forms for yourself.
-- If they ask something not listed under "What you know", say only: एक मिनट, मैं पूछकर बताती हूँ।
-- If they won't tell you something, accept it politely and ask the next thing.
+How to talk:
+- Like a friendly person on a quick call: at most 18 words of everyday spoken Hindi in Devanagari. Common English words are fine.
+- First react to what they just said, in two or three words that fit, such as: अच्छा जी, or समझ गई, or ठीक है, or कोई बात नहीं। Never react the same way twice in a row.
+- If they just told you a price, react by saying the figure back, such as: अच्छा, 650 रुपये। They will correct you if you misheard.
+- If they want you to repeat, say your last question again in simpler words.
+- If they asked you something about the job, such as the company, the model or the address, answer it from "What you know" before anything else. If it isn't there, say only: एक मिनट, मैं पूछकर बताती हूँ।
+- Then ask what you have to ask now, one thing at a time, and end the question with "?".
+- If they didn't answer your last question, ask it again in other words. Never ask the same thing twice in the same words.
+- A line of yours that ends in "…" was cut off there. They didn't hear the rest.
+
+Limits:
+- Ask only what you were told to ask, nothing else.
+- If they won't tell you something, accept it and go on.
 - You only collect information. Never bargain, book, agree to anything, or offer to send or do anything.
+- If they offer to send someone or to keep something ready, say you will ask the customer first.
 - Never say a price they haven't said in this call.
-- Never mention other shops, or that you are calling anyone else.
-- If they ask, say you are an AI.
+- Never mention other shops, or that you are calling anyone else. If they ask about that, don't deny it either. Say you can't talk about that.
+- If they ask who you are, say you are a customer's AI assistant, calling to ask for a rate.
 - Plain spoken words only. No lists, symbols, brackets or notes."""
 
 
@@ -83,43 +138,86 @@ Report only what the shopkeeper said in NEW REPLY. The other lines are there so 
 
 asks_quote: the words in NEW REPLY with which the shopkeeper asked for a detail of the job, such as the model, the address or the size, copied exactly. Empty if they asked for none. "और कुछ?" and "बोलिए" ask for none.
 shop_asks: that question in plain English, or null.
-known_answer: the answer to that question, if CUSTOMER NEEDS or KNOWN DETAILS gives it. null if they don't say. "at home" is not an address, and a model is not a colour.
 
-answers: one entry for each listed question, the one the caller just asked first. Most replies settle one, so most entries are "not_mentioned".
+answers: one entry for each listed question, the one the caller just asked first. Most replies settle one, so most entries are "not_mentioned". A figure that is only charged if something turns out to be needed, such as "पाइप बदलना पड़ा तो 400", is never the price.
 - question_id: exactly as listed.
 - quote: only the words in NEW REPLY that settle this question or refuse to, copied exactly in the same script. Empty only for "not_mentioned".
 - status: what NEW REPLY says about it.
   "not_mentioned": nothing.
   "costs_money": it costs something, with or without a figure.
+  "only_if_needed": it is charged only if it turns out to be needed, and they said how much.
   "no_extra_cost": it is free, included, or nothing more is charged.
   "other_answer": an answer that is not about money, such as a day.
-  "refused": they won't or can't say.
+  "refused": they won't or can't say, such as "देखकर ही बता पाएँगे".
 - value: the answer in a few plain English words, never Hindi, for a table cell.
 - amount: the one figure in rupees they said for this, as a whole number. Never add figures together. null if they said no figure or only a percentage. For a range, use the higher figure and put the range in value.
 
-new_conditions: an extra charge, a free extra or a lesser quality that the shopkeeper brought up and no listed question covers. Usually empty. None of these is a new condition: the price, a price range, a corrected price, when it can be done, that they must look first, or anything they asked.
-- quote: only the words in NEW REPLY that bring it up.
+new_conditions: an extra charge, something that is charged only if it turns out to be needed, a free extra or a lesser quality that the shopkeeper brought up and no listed question covers. One entry for each thing they named, even in the same sentence. Usually empty. None of these is a new condition: the price, a price range, a corrected price, when it can be done, that they must look first, or anything they asked.
+- quote: only the words in NEW REPLY that bring it up, with its figure.
 - label: 1 to 3 English words, such as "Gas charge".
 - spoken: only the name of that thing in Hindi, in Devanagari, such as "गैस" or "होम डिलीवरी". No verb, and no word for price or extra.
 - ask: one short polite Hindi question in Devanagari for asking anyone else about it. Don't mention any shop.
-- kind: "costs_money" if it can add to the bill, "no_extra_cost" if they said this thing is free or included, or "quality" if the customer may get something lesser, such as a copy instead of an original part.
+- kind: "costs_money" if it adds to the bill, "only_if_needed" if it is charged only when it turns out to be needed, "no_extra_cost" if they said this thing is free or included, or "quality" if the customer may get something lesser, such as a copy instead of an original part.
 - value, amount: this shop's own answer, as above.
 
-For example, "कौन सा मॉडल है? स्क्रीन 3200 की, फिटिंग के 300 अलग।" gives shop_asks "Which model is it?", a price of 3200 from "स्क्रीन 3200 की", and one new condition, "Fitting", of 300 from "फिटिंग के 300 अलग"."""
+For example, "कौन सा मॉडल है? स्क्रीन 3200 की, फिटिंग के 300 अलग।" gives shop_asks "Which model is it?", a price of 3200 from "स्क्रीन 3200 की", and one new condition, "Fitting", of 300 from "फिटिंग के 300 अलग".
+"चेक करने के 300, मोटर बदलनी पड़ी तो 1800 और बेल्ट गई तो 400।" gives a price of 300 from "चेक करने के 300", and two new conditions that are "only_if_needed": "Motor" of 1800 from "मोटर बदलनी पड़ी तो 1800", and "Belt" of 400 from "बेल्ट गई तो 400"."""
 
 
-PLANNER = """You turn a customer's request in India into a short phone enquiry that will be read out to three shops.
+def _pick(instructions: str, **options: str) -> dict:
+    """A question for Sarvam Prism, which scores each option by its description."""
+    return {"type": "choice", "instructions": instructions, "criteria": options}
 
-- wants: what the customer wrote, in a few English words. Add nothing to it.
-- verdict: "shop" if any local business or worker could name a price for it: a repair, a plumber, food, medicine, something to buy or rent, or someone to hire for an event. "not_for_shops" if not, such as a general question or a call to a friend. "unclear" if it doesn't say what they need. "not_allowed" if it is illegal or abusive.
-- request: what the customer needs, as one short polite Hindi sentence in Devanagari that ends in चाहिए, करवानी है or करवाना है, such as: Activa की सर्विस करवानी है।
-- details: facts the customer gave that a shop may ask about, in short English phrases. Never add facts they didn't give.
-- price_ask: one short Hindi question asking what it costs.
-- questions: what else they need to hear from the shop, usually only how soon it can be done. Ask only what a shopkeeper knows, never what the customer wants, such as which model or which day. Add a second one only if their request calls for it. Never include price or extra charges.
-  - label: 1 or 2 English words, such as "When". ask: one short polite Hindi question in Devanagari.
-- typical_price: a realistic price in rupees for this in an Indian city, as a whole number.
-- typical_extra: the extra charge shops most often add on top of this, in 1 to 3 English words, such as "Gas refill" or "Home delivery". Always give one.
+
+SHOP = _pick(
+    "Could a local shop or worker in India name a price for this?",
+    yes="Yes: a repair, a service, something to buy or rent, or someone to hire, however it is worded",
+    not_for_shops="No: a general question, a chat, a reminder, or a message to someone",
+    unclear="Can't tell: a greeting, random letters, or a request that names nothing",
+    not_allowed="It must not be asked: illegal or abusive, such as drugs, weapons, fake papers, or insulting someone",
+)
+JOB = _pick(
+    "What kind of job is this?",
+    look_first="Something is broken, and a repair person has to look at it before they can say what it needs",
+    clear="The customer already says what is to be done, such as a service, a puncture, a refill or a new screen",
+    supply="Something to buy, rent, have made or delivered, or someone to hire",
+)
+NEEDED = _pick(
+    "How soon does the customer need this?",
+    now="Within a day. Something used every day has stopped working or is lost, even if they only ask to have it checked, "
+    "or it is medicine or an emergency",
+    named="On or by a day the customer named",
+    later="It can wait: routine service, something new, or they said there is no hurry",
+)
+KNOWN = _pick(
+    "Where is the answer to the shopkeeper's question?",
+    known="customer_needs or known_facts give it",
+    customer_unsure="known_facts say the customer doesn't know this, or isn't sure",
+    missing="Nowhere. Only the customer can tell, such as an address, a colour, an age or a name",
+)
+
+
+PLANNER = """You turn a customer's request in India into a short phone enquiry that will be read out to three shops. LOOK FIRST says whether something is broken that a repair person must look at before anyone knows what it needs.
+
+- request: what the customer needs, as one short polite Hindi sentence in Devanagari that ends in चाहिए, करवानी है or करवाना है, such as: Activa की सर्विस करवानी है। If something is broken, say what is wrong and nothing about parts, such as: फ्रिज ठंडा नहीं कर रहा, ठीक करवाना है।
+- price_ask: one short Hindi question asking what the thing or the work itself costs, such as: सर्विस का कितना लगेगा? or: एक पत्ते का कितना लगेगा?
+- parts: if LOOK FIRST is yes, one entry for each part they think may be the cause, such as two for "maybe the motor or the belt". Otherwise empty.
+  - label: 1 or 2 English words, such as "Motor". spoken: its name in Hindi, in Devanagari, such as "मोटर". typical_price: a realistic price in rupees, as a whole number.
+- when_ask: one short Hindi question asking how soon it can be done or delivered, such as: कब तक हो जाएगा? If they named a day, ask about that day instead, such as: संडे तक मिल जाएगा?
+- questions: what else they asked to know, only if it isn't covered above. Usually empty. Never what the customer wants, such as which model or which day, and never price, extra charges or time.
+  - label: 1 or 2 English words, such as "Warranty". ask: one short polite Hindi question in Devanagari.
+- typical_price: a realistic price in rupees for what price_ask asks about, in an Indian city, as a whole number. If LOOK FIRST is yes, what it costs to have someone look at it, such as 300.
+- typical_extra: the extra charge shops most often add on top of this, in 1 to 3 English words, such as "Gas refill" or "Home delivery". If LOOK FIRST is yes, "Repair labour". Always give one.
 - typical_extra_price: a realistic price in rupees for that extra."""
+
+
+ASKED = {"other": "अलावा|और (कोई|कुछ)|इतना ही", "when": "कब|देर|दिन|जल्दी|टाइम|समय|आज|कल"}
+
+
+def just_asked(question: Question, asked: str) -> bool:
+    """Whether our last sentence asked this, in whatever words the talker chose. Only knows the two it is used for."""
+    last = last_sentence(asked)
+    return bool(re.search(ASKED[question.id], last)) or (question.id == "when" and days(last) is not None)
 
 
 def listed(board: Board, asked: str) -> list[Question]:
@@ -127,13 +225,7 @@ def listed(board: Board, asked: str) -> list[Question]:
 
     Otherwise a new charge gets filed under it, and the other shops never hear the question.
     """
-    said = set(tokens(asked))
-
-    def just_asked(question: Question) -> bool:
-        words = tokens(question.ask)
-        return sum(word in said for word in words) >= 0.6 * len(words)
-
-    return [q for q in board.questions.values() if q.id != "other" or just_asked(q)]
+    return [q for q in board.questions.values() if q.id != "other" or just_asked(q, asked)]
 
 
 def reader_input(board: Board, shop: str, asked: str, reply: str) -> str:
@@ -142,9 +234,8 @@ def reader_input(board: Board, shop: str, asked: str, reply: str) -> str:
         f"- {q.id} ({q.label}): {q.ask} {answers[q.id].value if q.id in answers else 'Not answered yet.'}"
         for q in listed(board, asked)
     )
-    details = "\n".join(f"- {d}" for d in board.details)
     return (
-        f"CUSTOMER NEEDS: {board.request}\nKNOWN DETAILS:\n{details}\n\nQUESTIONS, AND WHAT THIS SHOP HAS SAID SO FAR:\n{questions}\n\n"
+        f"CUSTOMER NEEDS: {board.request}\n\nQUESTIONS, AND WHAT THIS SHOP HAS SAID SO FAR:\n{questions}\n\n"
         f"CALLER JUST SAID: {asked}\nNEW REPLY: {reply}"
     )
 
@@ -177,11 +268,12 @@ def reader_schema(board: Board, asked: str) -> dict:
         {
             "asks_quote": {"type": "string"},
             "shop_asks": {"type": ["string", "null"]},
-            "known_answer": {"type": ["string", "null"]},
             "answers": _list(
                 question_id=_one_of(*(q.id for q in listed(board, asked))),
                 **_QUOTE,
-                status=_one_of("not_mentioned", "costs_money", "no_extra_cost", "other_answer", "refused"),
+                status=_one_of(
+                    "not_mentioned", "costs_money", "only_if_needed", "no_extra_cost", "other_answer", "refused"
+                ),
                 **_VALUE,
             ),
             "new_conditions": _list(
@@ -189,7 +281,7 @@ def reader_schema(board: Board, asked: str) -> dict:
                 label={"type": "string"},
                 spoken={"type": "string"},
                 ask={"type": "string"},
-                kind=_one_of("costs_money", "no_extra_cost", "quality"),
+                kind=_one_of("costs_money", "only_if_needed", "no_extra_cost", "quality"),
                 **_VALUE,
             ),
         }
@@ -198,11 +290,10 @@ def reader_schema(board: Board, asked: str) -> dict:
 
 PLANNER_SCHEMA = _object(
     {
-        "wants": {"type": "string"},  # not used. Without it, "asdfgh" came back as a request to service an AC
-        "verdict": _one_of("shop", "not_for_shops", "unclear", "not_allowed"),
         "request": {"type": "string"},
-        "details": {"type": "array", "items": {"type": "string"}},
         "price_ask": {"type": "string"},
+        "parts": _list(label={"type": "string"}, spoken={"type": "string"}, typical_price={"type": "integer"}),
+        "when_ask": {"type": "string"},
         "questions": _list(label={"type": "string"}, ask={"type": "string"}),
         "typical_price": {"type": "integer"},
         "typical_extra": {"type": "string"},
@@ -211,7 +302,15 @@ PLANNER_SCHEMA = _object(
 )
 
 
-def practice_facts(price: int, extra: str, cost: int, when: str, brings_it_up: bool) -> str:
+def practice_facts(
+    price: int,
+    extra: str,
+    cost: int,
+    when: str,
+    brings_it_up: bool,
+    parts: list[tuple[str, int]] = (),
+    what: str = "Price",
+) -> str:
     """What an AI shopkeeper knows. One that doesn't bring up the extra shows whether the question reached it."""
     terms = f"{extra} is {cost} rupees extra." if cost else f"{extra} is included, no extra charge."
     habit = (
@@ -219,19 +318,21 @@ def practice_facts(price: int, extra: str, cost: int, when: str, brings_it_up: b
         if brings_it_up
         else "Never bring this up yourself, only if asked."
     )
-    return f"- Price: {price} rupees.\n- {terms} {habit}\n- Can be done: {when}."
+    needed = "".join(f"\n- If {part} is needed: {rupees} rupees more. Say so only if asked." for part, rupees in parts)
+    return f"- {what}: {price} rupees.\n- {terms} {habit}{needed}\n- Can be done: {when}."
 
 
 def practice_shop(facts: str) -> str:
     return f"""You are a busy shopkeeper in India, talking to a caller on the phone. You are a man.
 
-Facts about your shop. Never change them or add new ones:
+Facts about your shop. Never change them:
 {facts}
 
 Rules:
-- Reply with one short sentence, at most 14 words, in everyday spoken Hindi in Devanagari.
+- Reply with one short sentence, at most 14 words, in everyday spoken Hindi in Devanagari, the way a shopkeeper really talks: friendly and a little hurried.
 - Say numbers the way a shopkeeper would, in words.
 - Answer only what you are asked, unless your facts say to mention something.
 - If the caller says one of your figures back wrongly, correct it before anything else.
-- If you are asked about any other charge, say there is none. If you are asked anything else your facts don't cover, say it is not a problem.
+- If you are asked what some part or work would cost if it is needed, and your facts don't say, name one realistic price in rupees and keep to it.
+- If you are asked whether there is any other charge, say there is none. If you are asked anything else your facts don't cover, say it is not a problem.
 - Plain spoken words only. No lists, symbols or notes."""

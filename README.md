@@ -6,7 +6,7 @@ Many local shops in India don't publish prices, so finding one means phoning sev
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too. You compare full prices, not opening prices.
 
-> Status, 26 December 2026: in ten test calls through LiveKit with AI shopkeepers, every price and extra charge came out right, replies took about 1.5 seconds, and no figure was invented. The page a shopkeeper opens also worked, with recorded speech in place of a microphone. A person speaking, and a phone, are still to be tested.
+> Status, 26 December 2026: in ten test calls with AI shopkeepers, every price and extra charge came out right and no figure was invented. Replies take about 1.4 seconds. In the first call with a person, all their Hindi was understood. It also showed that the cheapest shop isn't always the best one, and that some charges depend on what turns out to be broken, so both are handled now. Phones are still to be tested.
 
 ## What you see
 
@@ -14,11 +14,12 @@ The part that needs three calls at once: when one shop mentions a charge you did
 2. Each shop answers through a link opened on a phone. AI shopkeepers can answer too, and are always labelled.
 3. Answers appear as they are spoken. Tap one to hear the shop say it.
 4. If a shop asks something you didn't mention, the question comes to your screen and your answer goes back into the call.
-5. A shop is called cheapest only once its full price is known.
+5. The pick is the lowest full bill among the shops that can do it in time. The app works out how soon you need it: a broken fan can't wait, a routine service can. If it guesses wrong, change it under "When".
+6. A charge that applies only if something turns out to be needed ("अगर कॉइल बदलनी पड़ी तो 2400") stays out of the bill and gets its own row. If it would change the pick, the page says so.
 
 ## Rules the caller follows
 
-It says it is an AI and that the call is recorded in its first line, and talking over that line doesn't cut it off. It never bargains, books or agrees to anything, and never mentions other shops. It says each price back, so a shop can correct one it misheard.
+It says it is an AI and that the call is recorded in its first line, and talking over that line doesn't cut it off. After that a shop can interrupt it, and a "हाँ जी" while it speaks doesn't count as one. It never bargains, books or agrees to anything. It never mentions other shops, and if asked about them it says it can't talk about that. It says each price back, so a shop can correct one it misheard.
 
 Some rules don't depend on the AI behaving. An answer is stored only if the shop's own words contain it, and a price only if that figure was spoken. Otherwise the shop is asked to say it again. And a charge a shop called extra doesn't become free because it then says "nothing else": it is asked how much.
 
@@ -27,7 +28,8 @@ Some rules don't depend on the AI behaving. An answer is stored only if the shop
 | Product | What it does here |
 |---|---|
 | Saaras v4 | Hears every call as it happens, and spoken requests |
-| Sarvam 105B | Plans the questions, holds the conversation, and reads each reply |
+| Sarvam 105B | Writes the questions, holds the conversation, and reads each reply |
+| Sarvam Prism | Decides: is this a request for a shop, must someone look at the problem first, how soon is it needed, and do we already know what a shop is asking |
 | Bulbul v4 Flash | Speaks |
 | Token Factory (Gemma 4) | Plays the AI shopkeepers |
 
@@ -41,6 +43,8 @@ Some rules don't depend on the AI behaving. An answer is stored only if the shop
        v                    |  rewritten before every reply
   sarvam-105b reader ->  shared board  ->  live table
 ```
+
+Prism decides, Sarvam 105B writes and talks, and ordinary code checks both.
 
 Two models work on every reply. The talker answers straight away and never touches the table. The reader works out what the reply settled, and the board checks it against the transcript. The talker's instructions are rewritten from the board before each reply, which is how a question from one call reaches the others.
 
@@ -85,11 +89,11 @@ Any host that keeps one container running will do. It has to be a single process
 
 ```
 python -m pytest            # two to three minutes, no keys needed
-python -m tests.reading     # 60 typical shop replies, read by the real model. Uses a few Sarvam credits
+python -m tests.reading     # 72 typical shop replies, read by the real model. Uses a few Sarvam credits
 python -m tests.practice    # ten real calls with AI shopkeepers. Uses more
 ```
 
-The first one includes whole calls through the real audio pipelines, with Sarvam and LiveKit played by `tests/stand_in.py`: a hello over the first line, a silent shop, a question for the customer, and each service failing. The second checks what each reply puts in the table. The third scores right prices, questions that crossed between calls, reply delay and invented prices.
+The first one includes whole calls through the real audio pipelines, with Sarvam and LiveKit played by `tests/stand_in.py`: a hello over the first line, an interruption, a silent shop, a question for the customer, and each service failing. The second checks what each reply puts in the table. The third scores right prices, questions that crossed between calls, reply delay and invented prices.
 
 ## Privacy
 

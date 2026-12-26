@@ -1,20 +1,23 @@
 """Turns a typed request into the questions to ask, and into facts for the AI practice shops."""
 
 from app import prompts
-from app.board import Board, Question
-from app.sarvam import ask_json
+from app.board import Board, Question, days, tokens
+from app.sarvam import ask_json, decide
 
 # Asked last in every call. It brings out charges nobody mentioned, while the other shops are still on the line.
 OTHER = Question("other", "Other charges", "इसके अलावा और कोई चार्ज तो नहीं लगेगा?", "extra")
 
 # How the AI shopkeepers differ: their price and extra against the typical ones, how much of the typical extra is
-# already in the price, when it can be done, and who brings the extra up. The second sounds dearest, but its full bill
-# is nearly always the lowest.
+# already in the price, when it can be done, who brings the extra up, and their price for a part. The second sounds
+# dearest, but its full bill is nearly always the lowest.
 PRACTICE = [
-    (1.0, 1.0, 0, "tomorrow", True),
-    (1.0, 0, 0.5, "this evening", False),
-    (0.9, 1.4, 0, "in two days", False),
+    (1.0, 1.0, 0, "tomorrow", True, 1.0),
+    (1.0, 0, 0.5, "this evening", False, 1.2),
+    (0.9, 1.4, 0, "in two days", False, 0.8),
 ]
+
+# Nobody can name a price for a repair before they have seen it, so we ask what looking at it costs.
+LOOK_FIRST = "चेक करने का कितना लगेगा?"
 
 TURNED_AWAY = {
     "not_for_shops": "That isn't something a shop could give a price for. Try a repair, a service or something to buy.",
@@ -28,26 +31,55 @@ class NotAnEnquiry(ValueError):
 
 
 async def plan(text: str) -> dict:
-    found = await ask_json(prompts.PLANNER, text, prompts.PLANNER_SCHEMA)
-    if found["verdict"] in TURNED_AWAY:
-        raise NotAnEnquiry(TURNED_AWAY[found["verdict"]])
-    return found
+    """Prism decides what kind of request it is, and then the bigger model writes the questions."""
+    decided = await decide({"customer_request": text}, shop=prompts.SHOP, job=prompts.JOB, needed=prompts.NEEDED)
+    if decided["shop"] in TURNED_AWAY:
+        raise NotAnEnquiry(TURNED_AWAY[decided["shop"]])
+    look_first = decided["job"] == "look_first"
+    found = await ask_json(
+        prompts.PLANNER, f"LOOK FIRST: {'yes' if look_first else 'no'}\nREQUEST: {text}", prompts.PLANNER_SCHEMA
+    )
+    # It thinks of parts by itself, and we only ask about those the customer named.
+    parts = [
+        part for part in found["parts"]
+        if look_first and set(tokens(f"{part['label']} {part['spoken']}")) & set(tokens(text))
+    ][:3]  # fmt: skip
+    # What we may tell a shop is the customer's own words. Asked to pick out the facts, a model told shops that a fridge
+    # was "1.5 year old, single door".
+    details = [text]
+    if look_first:
+        guess = " or ".join(part["label"].lower() for part in parts)
+        details.append(f"nobody has checked what's wrong yet{guess and f', maybe the {guess}'}")
+    named = days(text)
+    within = {"now": 1 if named is None else min(named, 1), "named": named, "later": None}[decided["needed"]]
+    return found | {"details": details, "parts": parts, "look_first": look_first, "within": within}
 
 
 def make_board(plan: dict, shops: list[str]) -> Board:
-    questions = [Question("price", "Price", _question(plan["price_ask"]), "price")]
-    for n, item in enumerate(plan["questions"][:2], 1):
-        questions.append(Question(f"q{n}", item["label"], _question(item["ask"])))
-    return Board(plan["request"], plan["details"][:8], [*questions, OTHER], shops)
+    ask = LOOK_FIRST if plan["look_first"] else _question(plan["price_ask"])
+    questions = [Question("price", _price_label(plan), ask, "price")]
+    for n, part in enumerate(plan["parts"], 1):
+        ask = prompts.part_question(part["spoken"])
+        questions.append(Question(f"part{n}", part["label"], ask, "maybe", spoken=part["spoken"]))
+    questions.append(Question("when", "When", _question(plan["when_ask"]), "when"))
+    questions += [Question("also", item["label"], _question(item["ask"])) for item in plan["questions"][:1]]
+    return Board(plan["request"], plan["details"], [*questions, OTHER], shops, plan["within"])
 
 
 def practice_facts(plan: dict, seat: int) -> str:
-    price, extra, inside, when, brings_it_up = PRACTICE[seat]
+    price, extra, inside, when, brings_it_up, part = PRACTICE[seat]
     usual = max(plan["typical_price"], 50)
     name, cost = plan["typical_extra"], plan["typical_extra_price"]
     if cost <= 0 or name.strip().lower() in ("", "none"):
         name, cost = "Home delivery", max(usual // 10, 20)
-    return prompts.practice_facts(_round(usual * price + cost * inside), name, _round(cost * extra), when, brings_it_up)
+    parts = [(item["label"], _round(max(item["typical_price"], 50) * part)) for item in plan["parts"]]
+    return prompts.practice_facts(
+        _round(usual * price + cost * inside), name, _round(cost * extra), when, brings_it_up, parts, _price_label(plan)
+    )
+
+
+def _price_label(plan: dict) -> str:
+    return "To check it" if plan["look_first"] else "Price"
 
 
 def _question(ask: str) -> str:

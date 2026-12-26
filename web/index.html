@@ -91,6 +91,7 @@
   tr > :last-child { padding-right: 1.5rem; }
   th[scope=row] { font-weight: 700; font-size: 1.1rem; line-height: 1.25; padding-top: .72rem; }
   th[scope=row] small { display: block; font-weight: 400; font-size: .92rem; line-height: 1.3; margin-top: .2rem; }
+  th select { display: block; width: 100%; max-width: 13rem; margin-top: .35rem; padding: .3rem .2rem .1rem .4rem; border: 2px solid var(--faded); border-radius: 6px; background: var(--deep); color: #fff; font: inherit; font-size: .9rem; font-weight: 600; cursor: pointer; }
 
   thead th { padding-top: .35rem; padding-bottom: .4rem; }
   .shop { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 0 .65rem; }
@@ -304,7 +305,7 @@
 
   <footer data-when="start">
     <p>It says it’s an AI, it never bargains or books, and recordings are deleted within an hour.</p>
-    <p>Made with Sarvam: Saaras hears, Sarvam 105B thinks and Bulbul speaks.</p>
+    <p>Made with Sarvam: Saaras hears, Sarvam 105B thinks, Prism decides and Bulbul speaks.</p>
   </footer>
 </div>
 
@@ -324,8 +325,12 @@ const ring = () => drawing('ring', '0 0 200 84', 'M36 15C76 1 154-1 184 24c30 27
 const triangle = () => drawing('', '0 0 10 10', 'M1 0l9 5-9 5z')
 const rupees = (n) => '₹' + n.toLocaleString('en-IN')
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-const list = (names) => new Intl.ListFormat('en-IN', { type: 'conjunction' }).format(names)
+const list = (names, type = 'conjunction') => new Intl.ListFormat('en-IN', { type }).format(names)
 const inSentence = (label) => label.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase()) // but not GST
+const inTime = (days) => ['today', 'by tomorrow'][days] ?? `within ${days} days`
+const onDay = (days) => ['today', 'tomorrow'][days] ?? `in ${days} days`
+const needed = (days) => (days === null ? 'No rush' : `Needed ${inTime(days)}`)
+const NEVER = 999 // how late the board calls a shop that never says when
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 const STATES = { ringing: 'Ringing', connecting: 'Connecting', talking: 'On the phone', done: 'Call ended', skipped: 'Didn’t answer', failed: 'Couldn’t connect' }
 
@@ -458,10 +463,10 @@ function example() {
   const price = { id: 'price', label: 'Price', kind: 'price', raised_by: null }
   const gas = { id: 'gas', label: 'Gas refill', kind: 'extra', raised_by: 'Shop 1' }
   const shops = [1, 2, 3].map((n) => ({
-    name: `Shop ${n}`, state: 'talking', live: true, complete: false, total: null, seconds: 14,
+    name: `Shop ${n}`, state: 'talking', live: true, complete: false, total: null, late: 0, seconds: 14,
     talk: [{ who: 'caller', text: 'सर्विस का कितना लगेगा?' }], cells: { price: { state: 'asking' }, gas: { state: 'asking' } },
   }))
-  const next = { shops, questions: [price], cheapest: null, could_be_cheaper: [] }
+  const next = { shops, questions: [price], within: null, best: null, could_be_better: [], in_case: {} }
   const reply = (shop, text, answers) => {
     shop.talk.push({ who: 'shop', text })
     for (const [id, amount, quote] of answers) shop.cells[id] = { state: 'answered', amount, quote }
@@ -475,7 +480,7 @@ function example() {
     () => { ask(shops[2], 'गैस भरने का अलग से लगेगा?'); reply(shops[0], 'गैस का ढाई हज़ार।', [['gas', 2500, 'गैस का ढाई हज़ार']]) },
     () => reply(shops[1], 'गैस उसी में शामिल है।', [['gas', 0, 'उसी में शामिल है']]),
     () => reply(shops[2], 'गैस के 1800 अलग से।', [['gas', 1800, 'गैस के 1800']]),
-    () => { shops.forEach((shop) => Object.assign(shop, { state: 'done', live: false, complete: true })); next.cheapest = 'Shop 2' },
+    () => { shops.forEach((shop) => Object.assign(shop, { state: 'done', live: false, complete: true })); next.best = 'Shop 2' },
   ]
   if (still.matches) steps.forEach((step) => step())
   show(next)
@@ -536,15 +541,15 @@ function draw() {
       return shop.state === 'talking' ? [el('p', { className: 'say ours', textContent: 'Our AI is saying who it is and what you need.' })] : []
     }).setAttribute('role', 'cell')
 
-    const best = cheapest().includes(shop)
-    const td = put($('bill'), `bill${n}`, 'td', [shop.total, shop.complete, shop.live, best && over], (td) => bill(td, shop, best && over))
+    const best = bestShops().includes(shop)
+    const td = put($('bill'), `bill${n}`, 'td', [shop.total, shop.complete, shop.live, best && over, ifNeeded(shop)], (td) => bill(td, shop, best && over))
     td.classList.toggle('best', best)
     td.classList.toggle('won', best && over)
     td.setAttribute('role', 'cell')
   })
 
   const news = []
-  const order = ['price', 'extra', 'info']
+  const order = ['price', 'extra', 'maybe', 'when', 'info']
   const rows = questions.toSorted((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || !a.raised_by - !b.raised_by)
   for (const [place, question] of rows.entries()) {
     const raised = question.raised_by
@@ -555,15 +560,16 @@ function draw() {
     row.setAttribute('role', 'row')
     row.classList.toggle('crossing', waiting.length > 0)
     if ($('rows').children[place] !== row) $('rows').insertBefore(row, $('rows').children[place])
-    const note = raised && `${raised} brought this up${asking ? `. Also asking ${asking}` : ''}.`
-    const label = put(row, 'label', 'th', note, () => [question.label, ...(raised ? [el('small', { textContent: note })] : [])])
+    const note = [question.kind === 'maybe' && 'Only if it’s needed.', raised && `${raised} brought this up${asking ? `. Also asking ${asking}` : ''}.`].filter(Boolean).join(' ')
+    const label = put(row, 'label', 'th', note, () => [question.label, ...(note ? [el('small', { textContent: note })] : []), ...(question.kind === 'when' ? [deadline()] : [])])
+    if (label.querySelector('select')) label.querySelector('select').value = state.within ?? ''
     label.scope = 'row'
     label.setAttribute('role', 'rowheader')
     shops.forEach((shop, n) => {
       // The cord between this shop and the next one, pointing away from whoever brought it up.
       const cord = n >= from && n < Math.max(...waiting) ? 'right' : n < from && n >= Math.min(...waiting) ? 'left' : ''
       const answer = shop.cells[question.id]
-      const td = put(row, `cell${n}`, 'td', [answer, answer.state === 'asking' && shop.state, cord], () => cell(question, shop, n, cord))
+      const td = put(row, `cell${n}`, 'td', [answer, answer.state === 'asking' && shop.state, cord, question.kind === 'when' && shop.late], () => cell(question, shop, n, cord))
       td.style.setProperty('--hop', Math.abs(n - from) - 1) // how many shops the question passes on its way here
       td.setAttribute('role', 'cell')
     })
@@ -596,45 +602,71 @@ const say = ({ who, text }) => el('p', { className: who === 'caller' ? 'say ours
 const stillToAsk = ({ id, raised_by }) => state.shops.flatMap((shop, n) =>
   (raised_by && shop.name !== raised_by && shop.state !== 'ringing' && shop.cells[id].state === 'asking' ? [n] : []))
 
+/** How soon they need it, as the app understood it. They can correct that. */
+function deadline() {
+  if (url === 'recording') return el('small', { textContent: needed(state.within) })
+  const days = [...new Set([0, 1, 3, 7, state.within ?? 0])].sort((a, b) => a - b)
+  const select = el('select', { ariaLabel: 'How soon you need it' }, ...[...days, null].map((n) => el('option', { value: n ?? '', textContent: needed(n) })))
+  select.onchange = () => act(`${url}/needed`, json({ within: select.value === '' ? null : Number(select.value) }))
+  return select
+}
+
 /** "Shop 1 mentioned a gas refill charge.", unless they brought it up to say it is free. */
 function mention({ id, label, kind, raised_by }) {
   const thing = inSentence(label)
+  if (kind === 'maybe') return `${raised_by} may charge extra for the ${thing}.`
   const costs = kind === 'extra' && state.shops.find((shop) => shop.name === raised_by).cells[id].amount !== 0
   return `${raised_by} mentioned ${costs ? `${/^[aeiou]/i.test(thing) ? 'an' : 'a'} ${thing.replace(/ charge$/, '')} charge` : thing}.`
 }
 
 const firstPrice = (shop) => shop.cells[state.questions.find((question) => question.kind === 'price').id].amount
 
-/** Every shop at the lowest full price, as two can charge the same. */
-function cheapest() {
-  const best = state.shops.find((shop) => shop.name === state.cheapest)
-  return state.shops.filter((shop) => best && shop.complete && shop.total === best.total)
+/** Every shop as good as the best one, as two can charge the same. */
+function bestShops() {
+  const best = state.shops.find((shop) => shop.name === state.best)
+  return state.shops.filter((shop) => best && shop.complete && shop.total === best.total && shop.late === best.late)
 }
+
+/** What a shop would add for parts that may turn out to be needed. */
+const ifNeeded = (shop) => state.questions.flatMap(({ id, kind }) => (kind === 'maybe' && shop.cells[id].amount ? [shop.cells[id].amount] : []))
 
 /** The headline, and a line under it that says why. */
 function verdict() {
-  const { shops, questions, could_be_cheaper: unsure } = state
-  const winners = cheapest()
+  const { shops, questions, within, in_case: inCase, could_be_better: unsure } = state
+  const winners = bestShops()
   const [best] = winners
   const names = list(winners.map((shop) => shop.name))
   const are = winners.length > 1 ? 'are' : 'is'
   if (shops.some((shop) => shop.live)) {
     const crossing = questions.findLast((question) => stillToAsk(question).length)
     if (crossing) return [`${mention(crossing)} Asking ${list(stillToAsk(crossing).map((n) => shops[n].name))} too.`, '']
-    if (best) return [`${names} ${are} cheapest so far, at ${rupees(best.total)}.`, '']
+    if (best && !unsure.length) return [`${names} ${are} the best so far, at ${rupees(best.total)}.`, '']
     const talking = shops.filter((shop) => shop.live && shop.state !== 'ringing')
     if (talking.length) return [talking.length === 3 ? 'Talking to all three shops.' : `Talking to ${list(talking.map((shop) => shop.name))}.`, '']
     return [shops.every((shop) => shop.state === 'ringing') ? 'Three lines are ringing.' : 'Waiting for someone to answer.', '']
   }
   if (!best) return ['No shop gave a full price.', '']
   const because = []
+  const when = questions.find((question) => question.kind === 'when')?.id
+  const [cheaper] = shops.filter((shop) => shop.total !== null && shop.total < best.total && shop.late > best.late).sort((a, b) => a.total - b.total)
   const [trap] = shops.filter((shop) => shop.complete && shop.total > best.total && firstPrice(shop) < best.total).sort((a, b) => firstPrice(a) - firstPrice(b))
-  if (trap) because.push(`${trap.name} sounded cheaper at ${rupees(firstPrice(trap))}, but the full bill is ${rupees(trap.total)}.`)
-  if (unsure.length) because.push(`${list(unsure)} may cost less, but didn’t give every charge.`)
-  if (shops.filter((shop) => shop.complete).length === 1) return [`Only ${names} gave a full price: ${rupees(best.total)}.`, because.join(' ')]
-  if (unsure.length) return [`The lowest full price is ${rupees(best.total)}, from ${names}.`, because.join(' ')]
-  if (winners.length === shops.length) return [`All three cost ${rupees(best.total)}, everything included.`, '']
-  return [`${names} ${are} cheapest at ${rupees(best.total)}, everything included.`, because.join(' ')]
+  if (cheaper) because.push(`${cheaper.name} ${cheaper.complete ? `is cheaper at ${rupees(cheaper.total)}` : 'may be cheaper'}, but ${cheaper.late === NEVER ? 'didn’t say when' : `can only do it ${onDay(cheaper.cells[when].days)}, and you need it ${inTime(within)}`}.`)
+  else if (trap) because.push(`${trap.name} sounded cheaper at ${rupees(firstPrice(trap))}, but the full bill is ${rupees(trap.total)}.`)
+  const parts = questions.filter(({ id }) => inCase[id])
+  const changes = parts.filter(({ id }) => !winners.some((shop) => shop.name === inCase[id].best) || new Set(winners.map((shop) => shop.cells[id].amount)).size > 1)
+  for (const { id, label } of changes) because.push(`If the ${inSentence(label)} is needed, ${inCase[id].best} works out better: ${rupees(inCase[id].total)} in all.`)
+  const same = parts.filter((part) => !changes.includes(part)).map(({ label }) => inSentence(label))
+  if (same.length && winners.length === 1) because.push(`${names} stays the best choice even if the ${list(same, 'disjunction')} is needed.`)
+  if (unsure.length) because.push(`${list(unsure)} could be better, but didn’t give every charge.`)
+  const why = because.join(' ')
+  if (best.late === NEVER) return [`No shop said it can do this ${inTime(within)}.`, `${names} ${are} cheapest at ${rupees(best.total)}. ${why}`]
+  if (best.late) return [`No shop can do it ${inTime(within)}.`, `${names} ${are} the soonest: ${rupees(best.total)}, ${onDay(best.cells[when].days)}. ${why}`]
+  if (shops.filter((shop) => shop.complete).length === 1) return [`Only ${names} gave a full price: ${rupees(best.total)}.`, why]
+  if (unsure.length) return [`The best full price is ${rupees(best.total)}, from ${names}.`, why]
+  if (cheaper) return [`${names} ${are} the best choice: ${rupees(best.total)}, ${winners.length > 1 ? inTime(within) : onDay(best.cells[when].days)}.`, why]
+  const total = `${rupees(best.total)}, ${winners.some((shop) => ifNeeded(shop).length) ? 'if nothing else is needed' : 'everything included'}`
+  if (winners.length === shops.length) return [`All three cost ${total}.`, why]
+  return [`${names} ${are} cheapest at ${total}.`, why]
 }
 
 function bill(td, shop, won) {
@@ -645,7 +677,8 @@ function bill(td, shop, won) {
   td.style.setProperty('--digits', String(shop.total).length + 1) // with the rupee sign, to fit its box
   roll(figure, before, shop.total)
   const first = firstPrice(shop)
-  const note = shop.live ? 'So far' : shop.complete ? 'Everything included' : 'Plus charges they didn’t give'
+  const extra = list(ifNeeded(shop).map(rupees), 'disjunction')
+  const note = shop.live ? 'So far' : !shop.complete ? 'Plus charges they didn’t give' : extra ? `Plus ${extra} if needed` : 'Everything included'
   return [el('div', { className: shop.total > before ? 'meter jump' : 'meter' }, el('strong', {}, figure, ...(won ? [ring()] : [])),
     el('small', { textContent: first && first !== shop.total ? `${note}. First said ${rupees(first)}` : note }))]
 }
@@ -671,8 +704,10 @@ function cell(question, shop, n, cord) {
   if (answer === 'not_asked') return [line(el('span', { className: 'quiet', textContent: 'Not asked' }))]
   let words = value?.replace(/^./, (letter) => letter.toUpperCase())
   if (answer === 'wont_say') words = 'Wouldn’t say'
+  else if (question.kind === 'when') words += shop.late && shop.late !== NEVER ? ', too late' : ''
   else if (question.kind !== 'info' && amount) words = rupees(amount)
-  else if (question.kind === 'extra') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Costs extra'
+  else if (question.kind === 'price') words = 'Free'
+  else if (question.kind !== 'info') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Costs extra'
   const heard = el('span', { className: 'quote', lang: 'hi', textContent: `“${quote}”` })
   if (!url) return [line(el('span', { className: 'value' }, el('span', { textContent: words }))), heard] // the example has no sound
   const button = el('button', { className: 'value', title: 'Hear them say it' }, el('span', { textContent: words }), el('i', { className: 'play' }, triangle()))

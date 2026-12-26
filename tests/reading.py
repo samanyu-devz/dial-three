@@ -16,12 +16,14 @@ from loguru import logger
 
 from app.board import Board, Question
 from app.call import Call
-from app.planner import OTHER
+from app.planner import LOOK_FIRST, OTHER
+from app.prompts import part_question
 from app.sarvam import SarvamError
 
 PRICE, WHEN = "सर्विस का कितना लगेगा?", "ये काम कब तक हो जाएगा?"
 GAS, GST = "गैस रिफिल का अलग से कितना लगेगा?", "क्या GST अलग से लगेगा?"
 SCREEN, HOW_LONG, FITTING = "स्क्रीन बदलने का कितना लगेगा?", "कितनी देर में हो जाएगा?", "फिटिंग का अलग से लगेगा क्या?"
+CONDENSER, COIL = part_question("कंडेंसर"), part_question("कॉइल")
 SOME, ANY = "any answer", object()  # it must be settled somehow; it may be settled or not
 
 
@@ -30,7 +32,7 @@ class Case:
     asked: str
     reply: str
     settles: dict = field(default_factory=dict)  # question id to the amount, "18%", "refused" or a word in the answer
-    raises: dict = field(default_factory=dict)  # a word in the new question's label to its amount
+    raises: dict = field(default_factory=dict)  # words in the new question's label and kind to its amount
     asks: bool = False  # whether the shop wants to know something from the customer
     known: dict = field(default_factory=dict)  # what this shop had already told us. None: extra, but not how much
     job: str = "ac"
@@ -54,7 +56,8 @@ CASES = [
     Case(WHEN, "कल हो जाएगा।", {"when": "tomorrow"}, known=KNOWN),
     Case(WHEN, "आज शाम को आ जाएगा।", {"when": "evening"}, known=KNOWN),
     Case(WHEN, "कारीगर आज नहीं है, परसों आएगा।", {"when": "day after"}, known=KNOWN),
-    Case(WHEN, "कल सुबह, और पाइप बदलना पड़ा तो 400 अलग।", {"when": "tomorrow", "other": ANY}, {"pipe": 400}, known=KNOWN),
+    Case(WHEN, "कल सुबह, और पाइप बदलना पड़ा तो 400 अलग।", {"when": "tomorrow", "other": ANY}, {"pipe maybe": 400},
+         known=KNOWN),
     Case(WHEN, "कल हो जाएगा, और सुनिए, सर्विस के 700 लगेंगे, 600 नहीं।", {"when": "tomorrow", "price": 700}, known=KNOWN),
     Case(GAS, "गैस रिफिल के ₹2200 अलग से लगेंगे।", {"gas_refill": 2200}, known=KNOWN),
     Case(GAS, "2200 रुपये लगेंगे।", {"gas_refill": 2200}, known=KNOWN),
@@ -70,7 +73,7 @@ CASES = [
     Case(OTHER.ask, "उसका कोई चार्ज नहीं लगेगा।", {"other": 0}, known=GAS_IS_EXTRA),
     Case(PRICE, "800 रुपये लगेंगे और होम विज़िट का अलग से चार्ज होगा।", {"price": 800}, {"visit": None}),
     Case(OTHER.ask, "हाँ, विज़िटिंग चार्ज ₹200 अलग से लगेगा।", {"other": ANY}, {"visit": 200}, known=KNOWN),
-    Case(OTHER.ask, "कोई पार्ट बदलना पड़ा तो उसका अलग लगेगा।", {"other": ANY}, {"part": None}, known=KNOWN),
+    Case(OTHER.ask, "कोई पार्ट बदलना पड़ा तो उसका अलग लगेगा।", {"other": ANY}, {"part maybe": None}, known=KNOWN),
     Case(f"2600 रुपये, ठीक है जी। {WHEN}", "नहीं नहीं, 600 रुपये।", {"price": 600}, known={"price": 2600}),
     Case(f"2600 रुपये, ठीक है जी। {WHEN}", "2600 नहीं, 600। कल हो जाएगा।", {"price": 600, "when": "tomorrow"},
          known={"price": 2600}),
@@ -92,7 +95,7 @@ PHONE = [
     Case(SCREEN, "फोन देखे बिना नहीं बता सकते।", {"price": "refused"}),
     Case(SCREEN, "3200 से कम नहीं होगा।", {"price": 3200}),
     Case(SCREEN, "कौन सा कलर है, ब्लैक?", asks=True),
-    Case(SCREEN, "भैया अभी दुकान बंद है, कल फ़ोन करना।", {"price": ANY}),
+    Case(SCREEN, "भैया अभी दुकान बंद है, कल फ़ोन करना।", {"price": ANY, "when": ANY}),
     Case(SCREEN, "हैलो? आवाज़ नहीं आ रही।"),
     Case(SCREEN, "आप कौन बोल रहे हो?"),
     Case(HOW_LONG, "दो घंटे बैठना पड़ेगा।", {"when": "hour"}, known={"price": 3200}),
@@ -104,17 +107,42 @@ PHONE = [
     Case(OTHER.ask, "ग्लास लगवाना हो तो 150 और।", {"other": ANY}, {"glass": 150}, known={"price": 3200}),
     Case(OTHER.ask, "बस वारंटी नहीं मिलेगी।", {"other": ANY}, {"warranty": ANY}, known={"price": 3200}),
 ]  # fmt: skip
+LOOKED_AT = {"price": 500}
+FAN = [
+    Case(OTHER.ask, "नहीं, जो इलेक्ट्रिशियन का विजिटिंग चार्ज है वो 500 है और उसके ऊपर अगर कंडेंसर का चार्ज होगा तो वो 240 होगा और "
+         "कॉइल बदलना होगा तो वो 2400 होगा।", {"condenser": 240, "coil": 2400, "other": ANY}, known=LOOKED_AT),
+    Case(LOOK_FIRST, "मैं अपना इलेक्ट्रीशियन भेजता हूँ, वो चेक करके बता देगा, और उसको आने का ₹500 लगेगा।", {"price": 500}),
+    Case(LOOK_FIRST, "आने का 200 लगेगा, और बेयरिंग गई होगी तो 350।", {"price": 200}, {"bearing maybe": 350}),
+    Case(LOOK_FIRST, "देखने के 100, बाकी जो पार्ट लगेगा उसका अलग।", {"price": 100, "condenser": ANY, "coil": ANY},
+         {"part maybe": ANY}),
+    Case(LOOK_FIRST, "चेक करने का कुछ नहीं लगेगा जी।", {"price": 0}),
+    Case(LOOK_FIRST, "पंखे में क्या प्रॉब्लम है जी? कॉइल में है कि कंडेंसर में?"),
+    Case(LOOK_FIRST, "पहले ये बताइए, घर कहाँ है आपका?", asks=True),
+    Case(CONDENSER, "कंडेंसर ढाई सौ का आता है।", {"condenser": 250}, known=LOOKED_AT),
+    Case(CONDENSER, "240, और कॉइल गई तो 2400।", {"condenser": 240, "coil": 2400}, known=LOOKED_AT),
+    Case(COIL, "वो तो खोल कर ही बता पाएँगे।", {"coil": "refused"}, known=LOOKED_AT),
+    Case(WHEN, "इलेक्ट्रिशियन तो अभी लंच खाने गए हैं, तो आएगा वो 3-4 घंटे में।", {"when": "hour"}, known=LOOKED_AT),
+    Case(WHEN, "देखिए, पंखे का तो ₹500 लगेगा।", {"when": ANY}, known=LOOKED_AT),
+]  # fmt: skip
 for case in PHONE:
     case.job = "phone"
+for case in FAN:
+    case.job = "fan"
 JOBS = {
     "ac": ("1.5 टन AC की सर्विस करवानी है।", ["1.5 ton split AC", "at home"], [
-        Question("price", "Price", PRICE, "price"), Question("when", "When", WHEN), OTHER,
+        Question("price", "Price", PRICE, "price"), Question("when", "When", WHEN, "when"), OTHER,
         Question("gas_refill", "Gas refill", GAS, "extra", "B", "गैस रिफिल"),
         Question("gst", "GST", GST, "extra", "B", "GST"),
     ]),
     "phone": ("Redmi Note 13 की स्क्रीन बदलवानी है।", ["Redmi Note 13", "screen is cracked"], [
-        Question("price", "Price", SCREEN, "price"), Question("when", "How long", HOW_LONG), OTHER,
+        Question("price", "Price", SCREEN, "price"), Question("when", "How long", HOW_LONG, "when"), OTHER,
         Question("fitting", "Fitting", FITTING, "extra", "B", "फिटिंग"),
+    ]),
+    "fan": ("पंखा नहीं चल रहा, ठीक करवाना है।",
+            ["my fan isn't working", "nobody has checked what's wrong yet, maybe the condenser or coil"], [
+        Question("price", "To check it", LOOK_FIRST, "price"), Question("when", "When", WHEN, "when"), OTHER,
+        Question("condenser", "Condenser", CONDENSER, "maybe", spoken="कंडेंसर"),
+        Question("coil", "Coil", COIL, "maybe", spoken="कॉइल"),
     ]),
 }  # fmt: skip
 
@@ -145,7 +173,7 @@ async def problems(case: Case) -> list[str]:
     except SarvamError:
         return ["no usable answer"]
     call._apply(found, case.asked)
-    if found["shop_asks"] and not found["known_answer"]:
+    if found["shop_asks"] and not await call._known(found["shop_asks"]):
         call._try(board.ask_customer, found["shop_asks"], found["asks_quote"])
     counted = [a.amount for name, a in column.answers.items() if board.questions[name].kind == "extra" and a.amount]
     if len(counted) > len(set(counted)):
@@ -171,7 +199,7 @@ async def problems(case: Case) -> list[str]:
             wrong.append(f"{name} should be {want}, got {got and (got.value, got.amount, got.refused)}")
     raised = {f"{q.label} ({q.kind})": column.answers.get(q.id) for q in board.questions.values() if q.id not in before}
     for word, amount in case.raises.items():
-        label = next((label for label in raised if word in label.lower()), None)
+        label = next((label for label in raised if all(part in label.lower() for part in word.split())), None)
         if amount is ANY:
             raised.pop(label, None)
         elif label is None:
@@ -183,7 +211,7 @@ async def problems(case: Case) -> list[str]:
     wrong += [f"made up a question: {label}" for label in raised]
     if bool(column.asks) != case.asks:
         wrong.append(f"would ask the customer {column.asks!r}")
-    if again := column.unclear & {q.id for q in board.pending("A")}:
+    if again := {q.id for q in board.pending("A") if q.id in column.unclear and case.settles.get(q.id) is not ANY}:
         wrong.append(f"would say it couldn't make out {sorted(again)}")
     return wrong
 
@@ -196,7 +224,7 @@ async def main(rounds: int = 3) -> None:
         await asyncio.sleep(number * 1.1)  # keeps within 60 requests a minute
         return await problems(case)
 
-    cases = CASES + PHONE
+    cases = CASES + PHONE + FAN
     runs = [case for _ in range(rounds) for case in cases]
     results = await asyncio.gather(*(check(n, case) for n, case in enumerate(runs)))
     for n, case in enumerate(cases):

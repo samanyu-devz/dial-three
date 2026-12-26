@@ -12,9 +12,12 @@ import time
 import wave
 from collections.abc import Callable, Coroutine
 from datetime import timedelta
+from functools import partial
 
 from livekit import api
 from loguru import logger
+from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -22,11 +25,13 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InterimTranscriptionFrame,
     InterruptionFrame,
     LLMContextFrame,
     LLMMessagesAppendFrame,
     ProposedUserStartedSpeakingFrame,
     ProposedUserStoppedSpeakingFrame,
+    TranscriptionFrame,
     TTSSpeakFrame,
 )
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
@@ -44,14 +49,14 @@ from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.livekit.transport import LiveKitParams, LiveKitTransport
 from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
-from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
-from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
+from pipecat.turns.user_start import BaseUserTurnStartStrategy
+from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from app import prompts
-from app.board import Board, Rejected, mend_numbers, subject, tokens
-from app.sarvam import SarvamError, ask_json
+from app.board import Board, Rejected, days, depends, mend_numbers, subject, tokens
+from app.sarvam import SarvamError, ask_json, decide
 
 # LiveKit's native library prints about 65 harmless lines a call, some of them marked as errors.
 logging.getLogger("livekit").addFilter(lambda line: not line.getMessage().startswith(("libwebrtc", "livekit_ffi")))
@@ -64,6 +69,12 @@ IDLE_SECS = 12  # how long the shop may stay silent before we speak up
 REPLY_SECS = 6  # how long our own reply may take before we try again
 MAX_HOLDS = 4  # how many times to ask the shop to wait while the customer types an answer
 MAX_STALLED = 4  # how many replies in a row may settle nothing before we thank them and go
+PAUSE_MS = 600  # how long they must be silent before their reply counts as over, if it sounds finished
+LONG_PAUSE_SECS = 2  # and if it doesn't: "आज शाम को, मतलब ..."
+LETTERS_A_SEC = 13  # how fast our voice speaks
+
+# What people say while they listen. It doesn't mean they want us to stop.
+NODS = set(tokens("हाँ जी हाँजी अच्छा ठीक है ओके ok okay सही हम्म हूँ हैलो hello नमस्ते बोलिए बोलो बताइए बताओ"))
 
 
 def token(room: str, identity: str) -> str:
@@ -82,10 +93,41 @@ def _rupees(status: str, amount: int | None) -> int | None:
     return 0 if status == "no_extra_cost" else amount or None
 
 
-class LivePrompt(FrameProcessor):
-    """Just before each reply, matches the system message to the board and mends the numbers we heard."""
+def cuts_in(words: str) -> bool:
+    """Whether this is more than a "हाँ जी". The last word may be half heard, so "अच्" is still "अच्छा"."""
+    return any(not any(nod.startswith(word) for nod in NODS) for word in tokens(words))
 
-    def __init__(self, write: Callable[[], str]):
+
+def heard_of(line: str, seconds: float) -> str:
+    """The part of our line they had heard when they cut in. All of it goes on record as soon as it starts."""
+    said = line[: round(seconds * LETTERS_A_SEC)]
+    return line if said == line else f"{said.rpartition(' ')[0]}…"
+
+
+class CutIn(BaseUserTurnStartStrategy):
+    """Any word starts their turn while we are quiet. While we speak, it takes more than a "हाँ जी" to stop us."""
+
+    def __init__(self):
+        super().__init__()
+        self._we_speak = False
+
+    async def process_frame(self, frame: Frame) -> None:
+        if isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
+            self._we_speak = isinstance(frame, BotStartedSpeakingFrame)
+        elif isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame)):
+            if self._we_speak and not cuts_in(frame.text):
+                await self.trigger_reset_aggregation()
+            else:
+                await self.report_user_turn_started()
+
+
+class LivePrompt(FrameProcessor):
+    """Just before each reply, matches the system message to the board and mends the numbers we heard.
+
+    If there is nothing to write, the model has nothing to add, so the line is only acknowledged.
+    """
+
+    def __init__(self, write: Callable[[list[dict]], str]):
         super().__init__()
         self._write = write
 
@@ -94,7 +136,9 @@ class LivePrompt(FrameProcessor):
         if isinstance(frame, LLMContextFrame):
             talk = [m for m in frame.context.messages if m.get("role") != "system"]
             talk = [{**m, "content": mend_numbers(m["content"])} if m.get("role") == "user" else m for m in talk]
-            frame.context.set_messages([{"role": "system", "content": self._write()}, *talk])
+            if not (system := self._write(talk)):
+                return await self.push_frame(TTSSpeakFrame(prompts.OK), direction)
+            frame.context.set_messages([{"role": "system", "content": system}, *talk])
         await self.push_frame(frame, direction)
 
 
@@ -108,6 +152,7 @@ class Ear(FrameProcessor):
         self._sound, self._rate = bytearray(), 16000
         self._replying = self.they_speak = self.we_speak = False
         self.our_turn = True  # whether the line is waiting for us rather than for them
+        self.we_began: float | None = None  # when our present line reached them
         self.last_sound = time.time()
 
     @property
@@ -121,7 +166,7 @@ class Ear(FrameProcessor):
         elif isinstance(frame, ProposedUserStoppedSpeakingFrame):
             self.they_speak, self.our_turn, self.last_sound = False, True, time.time()
         elif isinstance(frame, BotStartedSpeakingFrame):
-            self.we_speak = True
+            self.we_speak, self.we_began = True, time.time()
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self.we_speak, self.our_turn, self.last_sound = False, False, time.time()
             self._trim(self.LEAD)  # what they said over our line wasn't the reply to it
@@ -151,7 +196,13 @@ class Voice:
     """Someone on the line: hears with Saaras, thinks with a Sarvam-hosted model, speaks with Bulbul."""
 
     def __init__(
-        self, room: str, identity: str, voice: str, model: str, system: Callable[[], str], speaks_first: bool = False
+        self,
+        room: str,
+        identity: str,
+        voice: str,
+        model: str,
+        system: Callable[[list[dict]], str],  # given the talk so far
+        speaks_first: bool = False,
     ):
         key = os.environ["SARVAM_API_KEY"]
         self.transport = LiveKitTransport(
@@ -163,7 +214,9 @@ class Voice:
         )
         stt = SarvamRealtimeSTTService(
             api_key=key,
-            settings=SarvamRealtimeSTTService.Settings(model="saaras:v4", language=Language.HI_IN, stream_type="fast"),
+            settings=SarvamRealtimeSTTService.Settings(
+                model="saaras:v4", language=Language.HI_IN, stream_type="fast", silence_duration_ms=PAUSE_MS
+            ),
         )
         llm = SarvamLLMService(
             api_key=key, settings=SarvamLLMService.Settings(model=model, temperature=0.3, max_tokens=120)
@@ -172,16 +225,18 @@ class Voice:
             api_key=key,
             settings=SarvamTTSService.Settings(model="bulbul:v4-flash", voice=voice, language=Language.HI_IN),
         )
+        whole = LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=LONG_PAUSE_SECS))
+        self.context = LLMContext([])
         self.user, self.assistant = LLMContextAggregatorPair(
-            LLMContext([]),
+            self.context,
             user_params=LLMUserAggregatorParams(
                 vad_analyzer=SileroVADAnalyzer(),
-                # Two real words are needed to cut the speaker off, so noise can't.
+                # A model listens for whether their sentence sounds finished, and Saaras for the silence after it.
                 user_turn_strategies=UserTurnStrategies(
-                    start=[MinWordsUserTurnStartStrategy(min_words=2)],
-                    stop=[ExternalUserTurnStopStrategy()],
+                    start=[CutIn()], stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=whole)]
                 ),
-                # People say hello as they pick up. That mustn't cut off the line that says we are an AI.
+                # People say hello as they pick up. That mustn't cut off the line that says we are an AI. The mute ends
+                # with that line, so they can cut into the next one.
                 user_mute_strategies=[MuteUntilFirstBotCompleteUserMuteStrategy()] if speaks_first else [],
             ),
         )
@@ -217,7 +272,8 @@ class Call:
         self._jobs: set[asyncio.Task] = set()
         self._closing = self._prompted = self._hanging = self._stuck = False
         self._holds = self._stalled = 0
-        self.voice = Voice(room, "caller", CALLER_VOICE, TALKER, lambda: prompts.caller(board, shop), speaks_first=True)
+        write = partial(prompts.caller, board, shop)
+        self.voice = Voice(room, "caller", CALLER_VOICE, TALKER, write, speaks_first=True)
         self._listen()
 
     @property
@@ -257,7 +313,7 @@ class Call:
                 return  # their microphone came back after a dropout
             self.started = voice.ear.last_sound = time.time()
             self._on_change()
-            await self._say(prompts.opening(self.board))
+            await self._say(*prompts.opening(self.board))
 
         @voice.transport.event_handler("on_participant_disconnected")
         async def left(_, participant):
@@ -272,10 +328,19 @@ class Call:
 
         @voice.assistant.event_handler("on_assistant_turn_stopped")
         async def spoke(_, message):
-            if message.content:
-                self.talk.append({"who": "caller", "text": message.content})
-                logger.info(f"[{self.shop}] caller: {message.content}")
-                self._hanging, self._stuck = "?" not in message.content, False
+            line, began = message.content, voice.ear.we_began
+            voice.ear.we_began = None
+            if message.interrupted and line:  # the talker must know what they missed, or it never asks it again
+                line = heard_of(line, time.time() - began if began else 0)
+                ours = [said for said in voice.context.messages if said["role"] == "assistant"]
+                if ours:
+                    ours[-1]["content"] = line
+            if line.strip("…"):
+                self.talk.append({"who": "caller", "text": line})
+                logger.info(f"[{self.shop}] caller: {line}")
+                # The opening's first line asks nothing, but its second is on the way.
+                self._hanging = "?" not in line and not message.interrupted and len(self.said) > 1
+                self._stuck = False
                 self._on_change()
                 await self._carry_on()
 
@@ -311,7 +376,7 @@ class Call:
                 return  # read again together with the next reply
             self._unread.clear()
             self._apply(found, asked)
-            if found["shop_asks"] and not found["known_answer"] and not self._closing:
+            if found["shop_asks"] and not await self._known(found["shop_asks"]) and not self._closing:
                 self._try(self.board.ask_customer, found["shop_asks"], found["asks_quote"])
             still_open = self.board.pending(self.shop)
             going_nowhere = still_open == was_open and not self.board.shops[self.shop].asks
@@ -325,6 +390,16 @@ class Call:
     async def _ask_reader(self, reply: str, asked: str) -> dict:
         question = prompts.reader_input(self.board, self.shop, asked, reply)
         return await ask_json(prompts.READER, question, prompts.reader_schema(self.board, asked))
+
+    async def _known(self, question: str) -> bool:
+        """Whether the talker can answer this by itself, if only by saying that the customer doesn't know either."""
+        state = {
+            "customer_needs": self.board.request, "known_facts": self.board.details, "shopkeeper_asks": question
+        }  # fmt: skip
+        try:
+            return (await decide(state, answer=prompts.KNOWN))["answer"] != "missing"
+        except SarvamError:
+            return False  # better to ask the customer once too often than to leave the shop without an answer
 
     async def _carry_on(self) -> None:
         """If our last line asked nothing and there is now something to ask, speak up instead of waiting."""
@@ -342,7 +417,7 @@ class Call:
             self._stuck = True
             await self.voice.worker.queue_frames([InterruptionFrame()])  # or a hanging request would block the retry
             if not self._closing:
-                await self._say(self._next_line())
+                await self._say(*self._next_lines())
         elif self.board.shops[self.shop].asks:
             self._holds += 1
             if self._holds > MAX_HOLDS:
@@ -355,13 +430,13 @@ class Call:
             self._prompted = True
             await self._say(prompts.STILL_THERE)
 
-    def _next_line(self) -> str:
-        if not self.said:
-            return prompts.opening(self.board)
-        return prompts.HOLD if self.board.shops[self.shop].asks else prompts.next_question(self.board, self.shop)
+    def _next_lines(self) -> list[str]:
+        if unsaid := prompts.opening(self.board)[len(self.said) :]:
+            return unsaid
+        return [prompts.HOLD if self.board.shops[self.shop].asks else prompts.next_question(self.board, self.shop)]
 
-    async def _say(self, line: str) -> None:
-        await self.voice.worker.queue_frames([TTSSpeakFrame(line)])
+    async def _say(self, *lines: str) -> None:
+        await self.voice.worker.queue_frames([TTSSpeakFrame(line) for line in lines])
 
     async def _nudge(self, note: str) -> None:
         await self.voice.worker.queue_frames(
@@ -371,9 +446,24 @@ class Call:
     def _apply(self, found: dict, asked: str) -> None:
         """Write the reader's findings to the board. The board refuses anything the shop didn't say."""
         # The reader at times repeats their own question, or the price, as something new.
-        repeats = {(frozenset(tokens(found["asks_quote"])), None)} | {
-            (frozenset(tokens(a["quote"])), a["amount"]) for a in found["answers"] if a["question_id"] == "price"
+        their_question = frozenset(tokens(found["asks_quote"]))
+        repeats = {(their_question, None)} | {
+            (frozenset(tokens(a["quote"])), a["amount"])
+            for a in found["answers"]
+            if a["question_id"] == "price" and a["amount"]
         }
+        price = self.board.shops[self.shop].answers.get("price")
+
+        def price_again(amount: int | None) -> bool:
+            """ "जो विजिटिंग चार्ज है वो 500 है", after they gave 500 as the price."""
+            return bool(amount and price and price.amount == amount)
+
+        reply = self.board.shops[self.shop].heard[-1]
+
+        def only_if_needed(item: dict, status: str) -> bool:
+            """Their words decide, as it takes a charge off the bill. The reader at times cuts its quote too short."""
+            return depends(item["quote"]) or (status == "only_if_needed" and depends(reply))
+
         # One figure settles one thing, or it would be in the bill twice. So do the words that bring up a charge.
         figures, brought_up, named_a_charge = set(), [], False
         for item in found["new_conditions"]:
@@ -383,6 +473,10 @@ class Call:
             kind, ask = "extra", prompts.charge_question(name)
             if item["kind"] == "quality":
                 kind, ask = "info", item["ask"]
+            elif only_if_needed(item, item["kind"]):
+                kind, ask = "maybe", prompts.part_question(name)
+            elif price_again(item["amount"]):
+                continue
             added = self._try(self.board.add_question, item["label"], ask, item["quote"], kind, name)
             if added:
                 question, new = added
@@ -392,13 +486,14 @@ class Call:
                 self._try(self.board.record, question.id, item["value"], item["quote"], amount)
                 figures.add(amount)
                 brought_up.append(subject(item["quote"]))
-                named_a_charge |= question.kind == "extra"
+                named_a_charge |= question.kind != "info"
 
         # What is still open comes first, so the cost of an extra can't replace the price they gave earlier.
         still_open = [q.id for q in self.board.pending(self.shop)]
         place = {name: n for n, name in enumerate(still_open)} | {"other": len(still_open) + 1}
         asked_if_that_is_all = any(q.id == "other" for q in prompts.listed(self.board, asked))
-        asked_about = subject(asked.split("।")[-1])  # not the price we say back before the question
+        last_question = prompts.last_sentence(asked)
+        asked_about = subject(last_question)
         for answer in sorted(found["answers"], key=lambda a: place.get(a["question_id"], len(still_open))):
             name, status, amount = answer["question_id"], answer["status"], _rupees(answer["status"], answer["amount"])
             question, about = self.board.questions[name], subject(answer["quote"])
@@ -406,16 +501,31 @@ class Call:
                 continue
             if not amount and any(about <= words for words in brought_up):
                 continue
+            asks_about_it = their_question.issuperset(tokens(answer["quote"]))
+            if asks_about_it and not amount and question.kind != "when":
+                continue  # "घर कहाँ है आपका?" is no refusal, and "कॉइल में है कि कंडेंसर में?" names no price
             named = subject(f"{question.label} {question.spoken}") & (about | asked_about)
             if amount == 0 and not named and (question.raised_by or asked_if_that_is_all):
                 name = "other"  # "nothing more" doesn't make a charge free that neither side has just named
-            if name == "other" and (named_a_charge or not asked_if_that_is_all):
+            if name == "other" and (named_a_charge or not asked_if_that_is_all or price_again(amount)):
                 continue  # "anything else?" is still to be asked
             refused = status == "refused" and not amount  # a figure is not a refusal
-            if self._try(self.board.record, name, answer["value"], answer["quote"], amount, refused):
-                if question.kind != "info":
+            if name == "price" and amount == 0 and question.label == "Price":
+                continue  # checking what is wrong can be free, but not the job itself
+            if (
+                question.kind == "when"
+                and not refused
+                and days(reply) is None
+                and not prompts.just_asked(question, asked)
+            ):
+                continue  # "मैं इलेक्ट्रीशियन भेजता हूँ" doesn't say when
+            if question.kind == "extra" and only_if_needed(answer, status):
+                ask = prompts.part_question(question.spoken)
+                self._try(self.board.add_question, question.label, ask, answer["quote"], "maybe")
+            if self._try(self.board.record, name, answer["value"], answer["quote"], amount, refused, last_question):
+                if question.kind not in ("when", "info"):
                     figures.add(amount)
-                named_a_charge |= question.kind == "extra"
+                named_a_charge |= question.kind in ("extra", "maybe")
 
     def _try(self, write: Callable, *args):
         try:
@@ -480,7 +590,7 @@ class PracticeShop:
     MODEL = "gemma4"  # from Sarvam's Token Factory, so it doesn't use up the 105B models' rate limit
 
     def __init__(self, room: str, facts: str, voice: str):
-        self.voice = Voice(room, "practice-shop", voice, self.MODEL, lambda: prompts.practice_shop(facts))
+        self.voice = Voice(room, "practice-shop", voice, self.MODEL, lambda _: prompts.practice_shop(facts))
 
         @self.voice.transport.event_handler("on_participant_disconnected")
         async def left(_, participant):

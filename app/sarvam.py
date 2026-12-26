@@ -1,13 +1,15 @@
-"""The two Sarvam requests that aren't part of a live call: a strict JSON answer, and a voice note to text."""
+"""The Sarvam requests outside a call's pipeline: strict JSON, a quick decision, and a voice note to text."""
 
+import asyncio
 import json
 import os
 from functools import cache
 
 import httpx
 from loguru import logger
-from openai import AsyncOpenAI, OpenAIError
+from openai import AsyncOpenAI, OpenAIError, RateLimitError
 
+URL = "https://api.sarvam.ai"
 MODEL = "sarvam-105b"
 
 
@@ -20,7 +22,7 @@ def _client() -> AsyncOpenAI:
     key = os.environ["SARVAM_API_KEY"]
     return AsyncOpenAI(
         api_key=key,
-        base_url="https://api.sarvam.ai/v2",
+        base_url=f"{URL}/v2",
         default_headers={"api-subscription-key": key},
         timeout=15,
         max_retries=0,
@@ -49,14 +51,33 @@ async def ask_json(system: str, user: str, schema: dict) -> dict:
             return {name: None if value == "null" else value for name, value in answer.items()}
         except (OpenAIError, ValueError, TypeError) as error:
             logger.warning(f"attempt {attempt} at a JSON answer failed: {error}")
+            if isinstance(error, RateLimitError) and attempt == 1:
+                await asyncio.sleep(1)  # Sarvam frees up one request a second
     raise SarvamError("no usable answer")
+
+
+async def decide(state: dict, **questions: dict) -> dict[str, str]:
+    """Which option fits, for each question. Sarvam Prism only picks, so it is quick and can't make anything up."""
+    async with httpx.AsyncClient(timeout=5) as http:
+        for attempt in (1, 2):
+            try:
+                response = await http.post(
+                    f"{URL}/v2/systemone",
+                    headers={"api-subscription-key": os.environ["SARVAM_API_KEY"]},
+                    json={"model": "sarvam-prism", "state": state, "questions": questions},
+                )
+                answers = response.raise_for_status().json()["answers"]
+                return {name: answers[name]["choice"] for name in questions}
+            except (httpx.HTTPError, ValueError, KeyError) as error:
+                logger.warning(f"attempt {attempt} at a decision failed: {error!r}")
+    raise SarvamError("no decision")
 
 
 async def transcribe(audio: bytes, content_type: str) -> str:
     async with httpx.AsyncClient(timeout=20) as http:
         try:
             response = await http.post(
-                "https://api.sarvam.ai/speech-to-text",
+                f"{URL}/speech-to-text",
                 headers={"api-subscription-key": os.environ["SARVAM_API_KEY"]},
                 files={"file": ("request", audio, content_type)},
                 data={"model": "saaras:v4", "language_code": "unknown"},

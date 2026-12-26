@@ -40,7 +40,7 @@ def calls(monkeypatch):
         made = {}
         for shop in board.shops:
             call = made[shop] = Call(board, shop, f"room-{shop}")
-            call.sent, call.replies = [], []
+            call.sent, call.replies, call.knows = [], [], set()
 
             async def queue(frames, call=call):
                 call.sent += frames
@@ -48,7 +48,10 @@ def calls(monkeypatch):
             async def reader(reply, asked, call=call):
                 return call.replies.pop(0)
 
-            call.voice.worker.queue_frames, call._ask_reader = queue, reader
+            async def known(question, call=call):
+                return question in call.knows
+
+            call.voice.worker.queue_frames, call._ask_reader, call._known = queue, reader, known
         return board, made["A"], made["B"]
 
     return build
@@ -65,11 +68,11 @@ def test_a_condition_from_one_call_is_asked_in_the_other(calls):
     async def run():
         board, a, b = await calls()
         question = prompts.charge_question("गैस")
-        assert question not in prompts.caller(board, "B")
+        assert question not in prompts.caller(board, "B", [])
         a.replies = [found([price(600, "600 लगेगा")], [GAS])]
         await a._read("600 लगेगा, गैस अलग है")
-        assert question in prompts.caller(board, "B")
-        assert "Ask how much" in prompts.caller(board, "A")
+        assert question in prompts.caller(board, "B", [])
+        assert "Ask how much" in prompts.caller(board, "A", [])
         assert not a.sent and not b.sent
 
     asyncio.run(run())
@@ -84,7 +87,7 @@ def test_both_models_read_a_half_worked_out_figure_right(calls):
         await a._read("सवा 200 रुपये")
         assert board.total("A")[0] == 225 and a.talk[-1]["text"] == "225 रुपये"
 
-        prompt, seen = LivePrompt(lambda: "rules"), []
+        prompt, seen = LivePrompt(lambda _: "rules"), []
 
         async def push(frame, direction):
             seen.append(frame)
@@ -93,6 +96,11 @@ def test_both_models_read_a_half_worked_out_figure_right(calls):
         context = LLMContext([{"role": "assistant", "content": "कितना?"}, {"role": "user", "content": "सवा 200 रुपये"}])
         await prompt.process_frame(LLMContextFrame(context), FrameDirection.DOWNSTREAM)
         assert [m["content"] for m in seen[0].context.messages] == ["rules", "कितना?", "225 रुपये"]
+
+        done = LivePrompt(lambda _: "")
+        done.push_frame = push
+        await done.process_frame(LLMContextFrame(context), FrameDirection.DOWNSTREAM)
+        assert seen[1].text == prompts.OK, "with nothing left to ask, the model isn't called at all"
 
     asyncio.run(run())
 
@@ -129,7 +137,7 @@ def test_the_customer_answers_a_question_from_one_shop(calls):
         assert await a.tell("Voltas")
         assert not await a.tell("Voltas"), "only the first answer is passed on"
         assert "Voltas" in a.sent[0].messages[0]["content"] and a.sent[0].run_llm
-        assert "Which brand? Voltas" in prompts.caller(board, "B")
+        assert "Which brand? Voltas" in prompts.caller(board, "B", [])
         assert not b.sent
 
     asyncio.run(run())
@@ -204,7 +212,7 @@ def test_nothing_more_does_not_make_a_named_charge_free(calls):
 
     async def run():
         board, a, _ = await calls()
-        board.questions |= {"when": Question("when", "When", "कब तक हो जाएगा?"), OTHER.id: OTHER}
+        board.questions |= {"when": Question("when", "When", "कब तक हो जाएगा?", "when"), OTHER.id: OTHER}
         visit = condition("Home visit", "होम विज़िट", "Extra", None, "होम विज़िट का अलग से चार्ज होगा")
         misfiled = answer("when", "home visit is extra", None, "और होम विज़िट का अलग से चार्ज होगा", "costs_money")
         a.replies = [found([price(800, "800 रुपये लगेंगे"), misfiled], [visit])]
@@ -227,6 +235,146 @@ def test_nothing_more_does_not_make_a_named_charge_free(calls):
         a.replies = [found([{**nothing_more, "quote": "वो फ्री है"}])]
         await a._read("वो फ्री है।")
         assert [q.id for q in board.pending("A")] == ["when"], "unless we have just asked about it"
+
+    asyncio.run(run())
+
+
+def test_the_fan_call_that_added_up_to_3140(calls):
+    """The first call with a person: ₹500 to come, then ₹240 or ₹2,400 only if a part has to be changed."""
+
+    async def run():
+        board, a, b = await calls()
+        when = Question("when", "When", "कब तक हो जाएगा?", "when")
+        board.questions |= {"when": when, OTHER.id: OTHER}
+        a.replies = [found([price(500, "₹500 लगेगा"), answer("when", "Will send someone", None, "इलेक्ट्रीशियन भेजता हूँ")])]
+        await a._read("मैं अपना इलेक्ट्रीशियन भेजता हूँ, आने का ₹500 लगेगा।")
+        assert "when" not in board.shops["A"].answers, "sending someone doesn't say when"
+
+        a.talk.append({"who": "caller", "text": OTHER.ask})
+        visit, condenser = "जो विजिटिंग चार्ज है वो 500 है", "अगर कंडेंसर का चार्ज होगा तो वो 240 होगा"
+        coil = "कॉइल बदलना होगा तो वो 2400 होगा"
+        a.replies = [
+            found(
+                [answer("other", "₹500", 500, visit)],
+                [
+                    condition("Visiting charge", "विजिटिंग चार्ज", "₹500", 500, visit),
+                    condition("Condenser", "कंडेंसर", "₹240", 240, condenser, "only_if_needed"),
+                    condition("Coil", "कॉइल", "₹2,400", 2400, coil, "costs_money"),  # the reader misses it at times
+                ],
+            )
+        ]
+        await a._read(f"नहीं, {visit} और उसके ऊपर {condenser} और {coil}।")
+        assert board.total("A")[0] == 500
+        assert board.total("A", "condenser")[0] == 740 and board.total("A", "coil")[0] == 2900
+        assert [q.ask for q in board.pending("B")][1:3] == [
+            prompts.part_question("कंडेंसर"), prompts.part_question("कॉइल")
+        ]  # fmt: skip
+
+        b.replies = [
+            found([price(350, "350 लगेंगे")]),
+            found([answer("coil", "₹900", 900, "कॉइल के 900"), price(900, "कॉइल के 900")]),
+        ]
+        await b._read("350 लगेंगे")
+        b.talk.append({"who": "caller", "text": prompts.part_question("कॉइल")})
+        await b._read("कॉइल के 900")
+        assert board.total("B")[0] == 350 and board.total("B", "coil")[0] == 1250, "a part doesn't replace the price"
+
+    asyncio.run(run())
+
+
+def test_a_known_charge_becomes_only_if_needed_when_a_shop_says_so(calls):
+    async def run():
+        board, a, b = await calls()
+        a.replies = [found([price(600, "600 लगेगा")], [GAS])]
+        await a._read("600 लगेगा, गैस अलग है")
+        assert board.questions["gas"].kind == "extra"
+        b.talk.append({"who": "caller", "text": board.questions["gas"].ask})
+        b.replies = [found([answer("gas", "₹2,200", 2200, "गैस कम हुई तो 2200")])]
+        await b._read("गैस कम हुई तो 2200 लगेंगे")
+        gas = board.questions["gas"]
+        assert gas.kind == "maybe" and gas.ask == prompts.part_question("गैस")
+        assert board.shops["B"].answers["gas"].amount == 2200
+
+    asyncio.run(run())
+
+
+def test_what_the_reader_files_under_the_wrong_question(calls):
+    async def run():
+        board, a, b = await calls()
+        board.questions[OTHER.id] = OTHER
+        any_part = "कोई पार्ट बदलना पड़ा तो उसका अलग लगेगा।"
+        a.replies = [
+            found([price(600, "600 लगेगा")]),
+            found(
+                [answer("price", "not mentioned", None, any_part), answer("other", "Part is extra", None, any_part)],
+                [condition("Part", "पार्ट", "Extra", None, any_part, "only_if_needed")],
+            ),
+        ]
+        await a._read("600 लगेगा")
+        a.talk.append({"who": "caller", "text": OTHER.ask})
+        await a._read(any_part)
+        assert board.questions["part"].kind == "maybe" and "other" not in board.shops["A"].answers
+
+        asks = "पार्ट ओरिजिनल चाहिए क्या?"
+        refused = answer("price", "Not mentioned", None, asks) | {"status": "refused"}
+        b.replies = [found([refused, answer("part", "Not known", None, asks)], [], "An original part?", asks)]
+        await b._read(asks)
+        assert not board.shops["B"].answers and board.shops["B"].asks, "a question is neither an answer nor a refusal"
+
+    asyncio.run(run())
+
+
+def test_only_checking_what_is_wrong_can_be_free(calls):
+    async def run():
+        board, a, b = await calls()
+        a.replies = [found([price(0, "कुछ नहीं लगेगा")])]
+        await a._read("कुछ नहीं लगेगा")
+        assert not board.shops["A"].answers, "the job itself is never free"
+        board.questions["price"].label = "To check it"
+        b.replies = [found([price(0, "देखने का कुछ नहीं लगेगा")])]
+        await b._read("देखने का कुछ नहीं लगेगा")
+        assert board.total("B")[0] == 0
+
+    asyncio.run(run())
+
+
+def test_the_talker_skips_what_it_was_told_a_moment_ago(calls):
+    """The board only knows once the reader is done, which is after the talker has answered."""
+
+    async def run():
+        board, _, _ = await calls()
+        when = Question("when", "When", "कब तक हो जाएगा?", "when")
+        coil = Question("coil", "Coil", prompts.part_question("कॉइल"), "maybe", spoken="कॉइल")
+        board.questions |= {q.id: q for q in (when, coil, OTHER)}
+
+        def still_asks(reply, asked=""):
+            talk = [{"role": "assistant", "content": asked}, {"role": "user", "content": reply}]
+            system = prompts.caller(board, "A", talk)
+            assert bool(system) == any(not prompts.just_told(q, asked, reply) for q in board.pending("A"))
+            return [q.label for q in board.pending("A") if f"- {q.ask}\n" in system]
+
+        # It is shown the next two only, or it skips ahead.
+        assert still_asks("हाँ जी, बोलिए") == still_asks("एक मिनट, अभी बताता हूँ") == ["Price", "When"]
+        assert still_asks("500 लगेंगे") == ["When", "Coil"]
+        assert still_asks("500 लगेंगे, कल आ जाएगा") == ["Coil", "Other charges"]
+        assert still_asks("500, 2400 रुपये, आज शाम तक", f"अच्छा जी। {coil.ask}") == ["When", "Other charges"]
+        assert still_asks("500 लगेंगे, आज शाम तक", when.ask) == ["Coil", "Other charges"]
+        assert still_asks(prompts.customer_says("When do you need it?", "By tomorrow")) == ["Price", "When"]
+        assert still_asks("500 लगेंगे, और कॉइल गई तो 2400, कल आ जाएगा, और कोई चार्ज नहीं") == []
+
+        # Said in full right after another part's question, the talker takes it for the one just answered.
+        board.questions |= {"motor": Question("motor", "Motor", "", "maybe", spoken="मोटर")}
+        after_coil = [{"role": "assistant", "content": coil.ask}, {"role": "user", "content": "500, 2400, कल"}]
+        assert "\n- और मोटर का कितना लगेगा?\n" in prompts.caller(board, "A", after_coil)
+
+        sunday = Question("when", "When", "संडे तक मिल जाएगा?", "when")
+        assert prompts.just_told(sunday, "अच्छा, 650 रुपये। संडे तक मिल जाएगा?", "हाँ, मिल जाएगा")
+        assert not prompts.just_told(sunday, "अच्छा, 650 रुपये। संडे तक…", "हाँ जी, अब बोलिए"), "they didn't hear it"
+        assert not prompts.just_told(sunday, "अच्छा, 650 रुपये। संडे तक मिल जाएगा?", "नहीं हो पाएगा जी")
+
+        warranty = Question("info", "Warranty", "कितने दिन की वारंटी मिलेगी?", "info")
+        assert prompts.just_told(warranty, "", "600 लगेंगे, 3 महीने की वारंटी है")
+        assert not prompts.just_told(warranty, "", "कल मिलेगी")
 
     asyncio.run(run())
 
@@ -254,8 +402,9 @@ def test_the_customer_is_not_asked_what_the_shop_did_not_ask(calls):
         board, a, _ = await calls()
         a.replies = [
             found(shop_asks="When will it be done?", asks_quote="कब तक हो जाएगा"),  # our own question, handed back
-            found(shop_asks="Is it 1.5 ton?", asks_quote="डेढ़ टन है ना", known_answer="1.5 ton"),
+            found(shop_asks="Is it 1.5 ton?", asks_quote="डेढ़ टन है ना"),
         ]
+        a.knows = {"Is it 1.5 ton?"}
         await a._read("हाँ जी")
         await a._read("डेढ़ टन है ना")
         assert board.shops["A"].asks is None
@@ -304,7 +453,7 @@ def test_silence_after_a_line_that_asked_nothing_is_filled(calls):
         a.replies = [found([price(500, "600 लगेगा")])]
         await a._read("600 लगेगा")
         assert "कितना लगेगा?" in a.sent[0].text, "the code asks, so a talker that thinks it is done can't loop"
-        assert "say it once more" in prompts.caller(board, "A")
+        assert "say it once more" in prompts.caller(board, "A", [])
 
     asyncio.run(run())
 

@@ -1,8 +1,9 @@
 import unicodedata
+from datetime import date
 
 import pytest
 
-from app.board import Board, Question, Rejected, amounts, mend_numbers
+from app.board import NEVER, Board, Question, Rejected, amounts, days, depends, mend_numbers
 
 
 @pytest.fixture
@@ -12,10 +13,16 @@ def board():
         ["1.5 ton split AC", "needed by tomorrow"],
         [
             Question("price", "Price", "AC gas refill ka kitna lagega?", "price"),
-            Question("when", "When", "Kab tak ho jayega?"),
+            Question("when", "When", "Kab tak ho jayega?", "when"),
         ],
         ["A", "B", "C"],
     )
+
+
+def says(board, shop, reply, question_id, amount=None, **more):
+    """The shop says this, and it answers that question."""
+    board.hear(shop, reply)
+    return board.record(shop, question_id, reply, reply, amount, **more)
 
 
 @pytest.mark.parametrize(
@@ -113,18 +120,18 @@ def test_extra_with_unknown_amount_stays_open_and_unranked(board):
     board.record("A", gas.id, "Extra", "गैस का अलग लगेगा")
     assert gas in board.pending("A")
     assert board.total("A") == (2500, False)
-    assert board.cheapest() == (None, [])
+    assert board.best() == (None, [])
 
     board.hear("B", "2900 में सब कुछ, गैस शामिल है")
     board.record("B", "price", "₹2,900", "2900 में सब कुछ", 2900)
     board.record("B", gas.id, "Included", "गैस शामिल है", 0)
     board.finish("C")
-    assert board.cheapest() == ("B", ["A"])
+    assert board.best() == ("B", ["A"])
 
     board.hear("A", "गैस के 800 लगेंगे")
     board.record("A", gas.id, "₹800", "800 लगेंगे", 800)
     assert board.total("A") == (3300, True)
-    assert board.cheapest() == ("B", [])
+    assert board.best() == ("B", [])
 
 
 def test_a_shop_that_wont_say_is_a_normal_answer(board):
@@ -157,3 +164,122 @@ def test_an_answer_we_could_not_use_is_marked_unclear_until_it_is(board):
     assert board.shops["A"].unclear == {"price"}
     board.record("A", "price", "₹2,500", "2500 लगेगा", 2500)
     assert not board.shops["A"].unclear
+
+
+@pytest.mark.parametrize(
+    "said, expected",
+    [
+        ("आज शाम को आ जाएगा", 0),
+        ("इलेक्ट्रिशियन आएगा 3-4 घंटे में", 0),
+        ("आज तो नहीं हो पाएगा", 1),
+        ("कल सुबह", 1),
+        ("दो दिन लगेंगे", 2),
+        ("2 से 3 दिन", 3),
+        ("संडे को", 1),
+        ("शनिवार को", 7),
+        ("2 जनवरी तक", 7),
+        ("दो तारीख को", 7),
+        ("by Friday", 6),
+        ("हाँ जी, हो जाएगा", None),
+        ("600 रुपये लगेंगे", None),
+    ],
+)
+def test_how_soon_they_say_it_will_be_done(said, expected):
+    assert days(said, date(2026, 12, 26)) == expected  # a Saturday
+
+
+@pytest.mark.parametrize(
+    "said, expected",
+    [
+        ("अगर कंडेंसर का चार्ज होगा तो वो 240 होगा", True),
+        ("कॉइल बदलना होगा तो वो 2400 होगा", True),
+        ("गैस भरवाने पर 2200 और", True),
+        ("जो पार्ट लगेगा उसका अलग", True),
+        ("घर आने पर 200 लगेंगे", False),
+        ("गैस का तो अलग से लगेगा", False),
+        ("600 लगेंगे, गैस का अलग", False),
+    ],
+)
+def test_which_charges_hang_on_something_that_may_not_happen(said, expected):
+    assert depends(said) is expected
+
+
+def test_a_charge_only_for_if_it_is_needed_stays_out_of_the_bill(board):
+    """The fan call: ₹500 to come, and ₹240 or ₹2,400 if the condenser or the coil has to be changed."""
+    board.finish("C")
+    says(board, "A", "500 लगेंगे", "price", 500)
+    board.hear("A", "कॉइल बदलना होगा तो 2400")
+    coil, new = board.add_question("A", "Coil", "कॉइल?", "कॉइल बदलना होगा तो 2400", "maybe", "कॉइल")
+    assert new and coil in board.pending("B"), "the other shop is asked as well"
+    board.record("A", coil.id, "₹2,400", "कॉइल बदलना होगा तो 2400", 2400)
+    assert board.total("A") == (500, True) and board.total("A", coil.id) == (2900, True)
+
+    says(board, "B", "600 लगेंगे", "price", 600)
+    assert board.best() == ("A", []) and board.snapshot()["in_case"] == {}, "B has yet to say what a coil costs"
+    says(board, "B", "कॉइल 900 की", coil.id, 900)
+    assert board.best() == ("A", [])
+    assert board.snapshot()["in_case"] == {coil.id: {"best": "B", "total": 1500}}
+
+
+def test_once_one_shop_says_only_if_needed_it_holds_for_every_shop(board):
+    says(board, "A", "600 लगेंगे", "price", 600)
+    says(board, "B", "700 लगेंगे", "price", 700)
+    board.hear("A", "गैस का 2500 अलग")
+    gas, _ = board.add_question("A", "Gas", "गैस इसी में है?", "गैस का 2500 अलग", "extra", "गैस")
+    board.record("A", gas.id, "₹2,500", "गैस का 2500 अलग", 2500)
+    assert board.total("A") == (3100, True)
+    board.hear("B", "गैस कम हुई तो 2200")
+    same, new = board.add_question("B", "Gas", "अगर गैस की ज़रूरत पड़ी?", "गैस कम हुई तो 2200", "maybe", "गैस")
+    assert same is gas and not new and gas.ask == "अगर गैस की ज़रूरत पड़ी?"
+    assert board.total("A") == (600, True) and board.total("A", gas.id) == (3100, True)
+
+
+def test_the_best_shop_is_in_time_before_it_is_cheap(board):
+    """₹250 in two days lost to ₹350 this evening, as a fan that doesn't work can't wait."""
+    says(board, "A", "500 लगेंगे", "price", 500)
+    says(board, "A", "इलेक्ट्रिशियन आएगा 3-4 घंटे में", "when")
+    says(board, "B", "350 लगेंगे", "price", 350)
+    says(board, "B", "आज शाम को", "when")
+    says(board, "C", "250 लगेंगे", "price", 250)
+    assert board.best() == ("C", []), "no rush, so the lowest bill"
+    board.within = 1
+    assert board.best() == ("B", ["C"]), "C is cheaper, but hasn't said when"
+    says(board, "C", "दो दिन लगेंगे", "when")
+    assert board.best() == ("B", []) and board.late("C") == 1
+    board.within = 0
+    assert board.best() == ("B", [])
+    board.shops["A"].answers["when"].days = board.shops["B"].answers["when"].days = 5
+    assert board.best() == ("C", []), "nobody is in time, so the soonest"
+
+
+def test_a_shop_that_never_says_when_cannot_be_counted_on(board):
+    board.within = 1
+    says(board, "A", "500 लगेंगे", "price", 500)
+    assert board.late("A") is None and board.best() == (None, []), "it may still tell us"
+    says(board, "A", "अभी नहीं बता सकते", "when", refused=True)
+    assert board.late("A") == NEVER and board.best() == ("A", ["B", "C"])
+
+
+def test_a_stray_word_does_not_undo_the_day_they_named(board):
+    """Seen live: "आज शाम तक हो जाएगा।" came with "आएगा।" as a reply of its own, and the shop counted as too late."""
+    asked = "कब तक हो जाएगा?"
+    says(board, "A", "आज शाम तक हो जाएगा।", "when", asked=asked)
+    with pytest.raises(Rejected):
+        says(board, "A", "आएगा।", "when", asked=asked)
+    assert board.shops["A"].answers["when"].days == 0 and "when" not in {q.id for q in board.pending("A")}
+    assert says(board, "A", "अरे, कल होगा", "when").days == 1, "a new day still replaces it"
+
+
+def test_a_plain_yes_takes_the_day_we_asked_about(board):
+    board.within = 1
+    assert says(board, "A", "हाँ जी, हो जाएगा", "when", asked=" कल तक हो जाएगा?").days == 1
+    assert says(board, "A", "नहीं हो पाएगा", "when", asked=" कल तक हो जाएगा?").days is None
+    assert says(board, "A", "हाँ, परसों पक्का", "when", asked=" कल तक हो जाएगा?").days == 2
+
+
+def test_checking_can_be_free_but_not_after_they_named_a_price(board):
+    assert says(board, "A", "देखने का कुछ नहीं", "price", 0).amount == 0
+    says(board, "B", "500 लगेंगे", "price", 500)
+    with pytest.raises(Rejected):
+        says(board, "B", "और कुछ नहीं", "price", 0)
+    assert board.total("B") == (500, True)

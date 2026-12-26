@@ -52,16 +52,28 @@ def test_three_calls_fill_one_table(client):
 
     first, second, third = done["shops"]
     raised = {q["label"]: q["raised_by"] for q in done["questions"] if q["raised_by"]}
-    assert raised == {"Gas refill": NAMES[0], "GST": NAMES[2]}
+    assert raised == {"Gas refill": NAMES[0], "GST": NAMES[2], "Pipe": NAMES[0]}
     assert second["cells"]["gas_refill"]["amount"] == 0, "raised by the first shop, answered by the second"
     assert (second["total"], second["complete"]) == (750, True)
     assert third["cells"]["gas_refill"]["state"] == "wont_say" and not third["complete"]
-    assert done["cheapest"] == NAMES[1]
+    assert (first["total"], first["late"]) == (3100, 0), "the pipe is only for if it's needed"
+    assert third["late"] == 1 and done["within"] == 1
+    assert done["best"] == NAMES[1] and done["in_case"]["pipe"] == {"best": NAMES[1], "total": 1100}
 
     turn = first["cells"]["price"]["turn"]
     clip = client.get(f"{url}/shops/0/clips/{turn}.wav")
     assert clip.headers["content-type"] == "audio/wav" and clip.content[:4] == b"RIFF"
     assert client.get(f"{url}/shops/0/clips/99.wav").status_code == 404
+
+
+def test_the_customer_can_correct_how_soon_they_need_it(client):
+    url = start(client)
+    assert state(url)["within"] == 1
+    assert client.post(f"{url}/needed", json={"within": None}).status_code == 204
+    assert state(url)["within"] is None and state(url)["shops"][0]["late"] == 0
+    assert client.post(f"{url}/needed", json={"within": -1}).status_code == 422
+    assert client.post(f"{url}/needed", json={}).status_code == 422
+    assert client.post("/api/requests/guess/needed", json={"within": 1}).status_code == 404
 
 
 def test_a_shop_link_answers_only_its_own_call_once(client):
