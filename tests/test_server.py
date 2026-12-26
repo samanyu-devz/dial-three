@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import planner, server
-from app.languages import HINDI, SPEECH
+from app.languages import HINDI, LETTERS, SPEECH
 from tests import scripted
 
 NAMES = ["Sharma Cooling", "Cool Point", "Verma AC"]
@@ -44,6 +44,12 @@ def wait_for(url, ready) -> dict:
     raise AssertionError(json.dumps(view, ensure_ascii=False, indent=1))
 
 
+def in_english(shop) -> bool:
+    """Whether the customer can read all of this shop's call, and what it is quoted on, in English."""
+    said = [line["text"] for line in shop["talk"]] + [cell["quote"] for cell in shop["cells"].values()]
+    return all(text in shop["english"] for text in said if LETTERS.search(text))
+
+
 @pytest.mark.parametrize("language", SPEECH)
 def test_three_calls_fill_one_table(client, language):
     """The same one, whichever language the second shop is called in."""
@@ -53,7 +59,7 @@ def test_three_calls_fill_one_table(client, language):
     wait_for(url, lambda v: v["shops"][1]["asks"])
     assert client.post(f"{url}/shops/1/tell", json={"answer": "Voltas"}).status_code == 204
     assert client.post(f"{url}/shops/1/tell", json={"answer": "Voltas"}).status_code == 409
-    done = wait_for(url, lambda v: all(s["state"] == "done" for s in v["shops"]))
+    done = wait_for(url, lambda v: all(s["state"] == "done" and in_english(s) for s in v["shops"]))
 
     first, second, third = done["shops"]
     raised = {q["label"]: q["raised_by"] for q in done["questions"] if q["raised_by"]}
@@ -66,8 +72,6 @@ def test_three_calls_fill_one_table(client, language):
     assert done["best"] == NAMES[1] and done["in_case"]["pipe"] == {"best": NAMES[1], "total": 1100}
 
     assert [shop["language"] for shop in done["shops"]] == [HINDI, language, HINDI]
-    translated = [line for line in second["talk"] if line.get("english")]
-    assert len(translated) == (0 if language == HINDI else len(second["talk"]))
 
     turn = first["cells"]["price"]["turn"]
     clip = client.get(f"{url}/shops/0/clips/{turn}.wav")

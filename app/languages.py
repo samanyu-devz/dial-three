@@ -5,9 +5,11 @@ English translation. So one more language takes an entry here, its nods in call.
 in board.py, and a speaker to check them.
 """
 
+import re
 from dataclasses import dataclass
 
 HINDI = "hi-IN"  # what every question is written in first
+LETTERS = re.compile("[\u0900-\u0d7f]")  # of any Indian script. Without one, a line needs no translation
 
 
 @dataclass(frozen=True)

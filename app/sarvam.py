@@ -9,6 +9,9 @@ import httpx
 from loguru import logger
 from openai import AsyncOpenAI, OpenAIError, RateLimitError
 
+from app import prompts
+from app.languages import LETTERS
+
 URL = "https://api.sarvam.ai"
 MODEL = "sarvam-105b"
 
@@ -73,23 +76,16 @@ async def decide(state: dict, **questions: dict) -> dict[str, str]:
     raise SarvamError("no decision")
 
 
-async def translate(text: str, language: str) -> str:
-    """What was said in another Indian language, in English. Mayura leaves figures as they are."""
-    async with httpx.AsyncClient(timeout=4) as http:
-        for attempt in (1, 2):
-            try:
-                response = await http.post(
-                    f"{URL}/translate",
-                    headers={"api-subscription-key": os.environ["SARVAM_API_KEY"]},
-                    json={
-                        "input": text, "source_language_code": language, "target_language_code": "en-IN",
-                        "model": "mayura:v1",
-                    },
-                )  # fmt: skip
-                return response.raise_for_status().json()["translated_text"]
-            except (httpx.HTTPError, ValueError, KeyError) as error:
-                logger.warning(f"attempt {attempt} at a translation failed: {error!r}")
-    raise SarvamError("no translation")
+async def translate(lines: list[str], language: str) -> list[str]:
+    """What was said in an Indian language, in English. Not with Mayura: it made "300 extra" into "300 is waived"."""
+    numbered = "\n".join(f"{n}. {line}" for n, line in enumerate(lines, 1))
+    schema = prompts.translation_schema(len(lines))
+    for _ in range(2):
+        found = await ask_json(prompts.translator(language), numbered, schema)
+        english = [found[name] for name in schema["required"]]
+        if all(line and not LETTERS.search(line) for line in english):
+            return english
+    raise SarvamError("handed a line back as it was")
 
 
 async def transcribe(audio: bytes, content_type: str) -> str:

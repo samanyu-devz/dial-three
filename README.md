@@ -6,7 +6,7 @@ Many local shops in India don't publish prices, so finding one means phoning sev
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too, each in its own language. You compare full prices, not opening prices.
 
-> Status, 26 December 2026: in ten test calls with AI shopkeepers, every price and extra charge came out right and no figure was invented. Replies take about 1.4 seconds. In the first call with a person, all their Hindi was understood. It also showed that the cheapest shop isn't always the best one, and that some charges depend on what turns out to be broken, so both are handled now. All of that was in Hindi. Tamil is new: it passes every offline test, but it hasn't been tried with real speech or checked by a Tamil speaker yet. Phones are still to be tested.
+> Status, 26 December 2026: in ten test calls with AI shopkeepers, every price and extra charge came out right and no figure was invented. Replies take about 1.4 seconds. In the first call with a person, all their Hindi was understood. It also showed that the cheapest shop isn't always the best one, and that some charges depend on what turns out to be broken, so both are handled now. All of that was in Hindi. Tamil was first tried with real speech the same day, between AIs: in two Tamil calls and three Hindi ones, every price and charge in the table matched the transcript, and Tamil replies took about 1.6 seconds. No one who speaks Tamil has checked its lines yet.
 
 ## What you see
 
@@ -31,7 +31,6 @@ Some rules don't depend on the AI behaving. An answer is stored only if the shop
 | Sarvam 105B | Writes the questions, holds the conversation, and reads each reply |
 | Sarvam Prism | Decides: is this a request for a shop, must someone look at the problem first, how soon is it needed, and do we already know what a shop is asking |
 | Bulbul v4 Flash | Speaks |
-| Mayura | Puts Tamil calls into English, for you to read and for the checks |
 | Token Factory (Gemma 4) | Plays the AI shopkeepers |
 
 ## How it works
@@ -49,7 +48,7 @@ Prism decides, Sarvam 105B writes and talks, and ordinary code checks both.
 
 Two models work on every reply. The talker answers straight away and never touches the table. The reader works out what the reply settled, and the board checks it against the transcript. The talker's instructions are rewritten from the board before each reply, which is how a question from one call reaches the others.
 
-The reader and the board's rules know Hindi and English, so Mayura translates what a Tamil shop says for them. A price in digits is compared with the Tamil too, so a slip in the translation can't end up in your bill. Another language takes an entry in `app/languages.py`, a few words the rules look for, and someone who speaks it to check them.
+The reader and the board's rules know Hindi and English, so Sarvam 105B puts what a Tamil shop says into English for them. You see that English under every line, and under the Hindi ones too. A price in digits is compared with the Tamil too, so a slip in the translation can't end up in your bill. Another language takes an entry in `app/languages.py`, a few words the rules look for, and someone who speaks it to check them.
 
 If a request to Sarvam fails or never comes back, the call notices the silence and tries once more. If that fails too, it hangs up rather than leave someone listening to nothing.
 

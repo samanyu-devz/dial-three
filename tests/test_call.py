@@ -512,9 +512,9 @@ def translated(monkeypatch):
     """What was sent off to be translated."""
     sent = []
 
-    async def translate(text, language):
-        sent.append((text, language))
-        return IN_ENGLISH[text]
+    async def translate(lines, language):
+        sent.append((lines, language))
+        return [IN_ENGLISH[line] for line in lines]
 
     monkeypatch.setattr("app.call.translate", translate)
     return sent
@@ -534,10 +534,10 @@ def test_a_tamil_shop_is_read_in_english(calls, translated):
         b._ask_reader = reader
         b.talk.append({"who": "caller", "text": ASKED_IN_TAMIL})
         await b._read(SAID_IN_TAMIL)
-        assert b.talk[-1] == {"who": "shop", "text": SAID_IN_TAMIL, "english": IN_ENGLISH[SAID_IN_TAMIL]}
+        assert b.english == IN_ENGLISH, "for the customer to read"
         assert board.shops["B"].own_words == [SAID_IN_TAMIL] and board.total("B")[0] == 600
         assert prompts.charge_question("गैस") in prompts.caller(board, "A", []), "and the Hindi shop is asked in Hindi"
-        assert sorted(translated) == [(line, "ta-IN") for line in sorted(IN_ENGLISH)], "each line once"
+        assert sorted(translated) == [([line], "ta-IN") for line in sorted(IN_ENGLISH)], "each line once"
 
     asyncio.run(run())
 
@@ -559,13 +559,55 @@ def test_the_talker_goes_by_the_english_too(calls, translated, monkeypatch):
     asyncio.run(run())
 
 
-def test_a_hindi_shop_needs_no_translation(calls, translated):
+def test_a_hindi_shop_is_read_in_hindi_and_shown_in_english(calls, translated, monkeypatch):
+    said = {
+        "कितना लगेगा?": "How much will it be?",
+        "जी, 600 लगेगा।": "Yes, it will be 600.",
+        "600 लगेगा": "it will be 600",
+    }
+    for line, english in said.items():
+        monkeypatch.setitem(IN_ENGLISH, line, english)
+
     async def run():
         board, a, _ = await calls("ta-IN")
         await a._instructions([{"role": "assistant", "content": "कितना लगेगा?"}, {"role": "user", "content": "600"}])
-        a.replies = [found([price(600, "600 लगेगा")])]
-        await a._read("600 लगेगा")
-        assert a.talk[0] == {"who": "shop", "text": "600 लगेगा"} and board.total("A")[0] == 600 and not translated
+        a._we_said("कितना लगेगा?")
+        await asyncio.sleep(0)
+        assert not translated, "nothing waits for it, so it can go along with the reply"
+
+        async def reader(reply, asked):
+            assert (reply, asked) == ("जी, 600 लगेगा।", "कितना लगेगा?")
+            return found([price(600, "600 लगेगा")])
+
+        a._ask_reader = reader
+        await a._read("जी, 600 लगेगा।")
+        await asyncio.sleep(0.01)
+        assert board.shops["A"].heard == ["जी, 600 लगेगा।"] and board.total("A")[0] == 600
+        assert translated == [(list(said), "hi-IN")], "the two lines and the quote in the table, in one request"
+        assert a.english == said
+
+    asyncio.run(run())
+
+
+def test_english_that_failed_to_come_is_asked_for_again(calls, monkeypatch):
+    tries = []
+
+    async def translate(lines, language):
+        tries.append(lines)
+        if len(tries) == 1:
+            raise SarvamError
+        return ["English"] * len(lines)
+
+    async def run():
+        monkeypatch.setattr("app.call.translate", translate)
+        _, a, _ = await calls()
+        a.replies = [found()]
+        await a._read("एक मिनट।")
+        await asyncio.sleep(0.01)
+        assert tries == [["एक मिनट।"]] and not a.english
+        a._over()
+        await asyncio.sleep(0.01)
+        assert a.english == {"एक मिनट।": "English"}
 
     asyncio.run(run())
 
@@ -574,11 +616,11 @@ def test_a_hindi_shop_needs_no_translation(calls, translated):
 def test_without_a_translation_the_call_goes_on(calls, monkeypatch, fails):
     """It failed, or takes too long for the talker to wait. A figure is a figure in any language."""
 
-    async def translate(text, language):
+    async def translate(lines, language):
         if fails:
             raise SarvamError
         await asyncio.sleep(0.2)
-        return IN_ENGLISH[text]
+        return [IN_ENGLISH[line] for line in lines]
 
     async def run():
         board, _, b = await calls("ta-IN")
@@ -600,8 +642,8 @@ def test_what_is_not_theirs_to_say_is_not_translated(calls, translated):
         _, _, b = await calls("ta-IN")
         note = prompts.customer_says("Which company?", "வோல்டாஸ்")
         assert await b._instructions([TAMIL_TALK[0], {"role": "user", "content": note}]), "or nobody passes it on"
-        assert translated == [(ASKED_IN_TAMIL, "ta-IN")]
-        assert await b._english("600") == "600" and len(translated) == 1
+        assert translated == [([ASKED_IN_TAMIL], "ta-IN")]
+        assert await b._english("₹600") == "₹600" and len(translated) == 1
         assert await b._english(f"{ASKED_IN_TAMIL}…") == "How much is the service?…", "they didn't hear the rest"
 
     asyncio.run(run())

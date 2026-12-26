@@ -86,7 +86,9 @@ MONTHS = {word: n for n, names in enumerate(YEAR.split("|"), 1) for word in toke
 
 NOT = {"not", "cannot"}
 # "No problem, tomorrow" and "don't worry, today" are a yes.
-NO_TROUBLE = re.compile(r"\bno (problem|issue|doubt)|\bnot an? (problem|issue)|\bdo( not|n['’]t) worry", re.I)
+NO_TROUBLE = re.compile(
+    r"\bno (problem|issue|doubt|need to worry)|\bnot an? (problem|issue)|\bdo( not|n['’]t) worry", re.I
+)
 
 # "पाइप बदलना पड़ा तो 400", "अगर गैस कम है तो", "पार्ट बदलने पर": charged only if something turns out to be needed.
 IF = set(tokens("अगर यदि if"))
@@ -158,15 +160,17 @@ def _ruled_out(clause: str) -> set[str]:
 def days(text: str, today: date | None = None) -> int | None:
     """In how many days they say it will be done, 0 for today. The latest if they name several, None if none."""
     today = today or datetime.now(INDIA).date()
-    text = re.sub(r"\bday after tomorrow\b", "परसों", NO_TROUBLE.sub(" ", text), flags=re.I)
+    text = re.sub(r"\bno need\b", "not", NO_TROUBLE.sub(" ", text), flags=re.I)
+    text = re.sub(r"\bday after tomorrow\b", "परसों", text, flags=re.I)
     text = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1 तारीख", text)
     ruled_out = set().union(*map(_ruled_out, re.split(r"[.,;!?](?!\d)", text)))
-    words, found = [word for word in tokens(text) if word != "ही"], []
+    words, found, not_then = [word for word in tokens(text) if word != "ही"], [], set()
     for n, word in enumerate(words):
         before = str(WORDS.get(words[n - 1], words[n - 1])) if n else ""
         if word in DAYS:
-            no = "नहीं" in words[n + 1 : n + 3] or word in ruled_out
-            found.append(DAYS[word] + no)  # "आज तो नहीं" is tomorrow at best
+            after = words[n + 1 : n + 4]
+            no = "नहीं" in after[:2] or after == ["की", "जरूरत", "नहीं"] or word in ruled_out
+            not_then.add(DAYS[word]) if no else found.append(DAYS[word])
         if word in WEEKDAYS:
             found.append((WEEKDAYS[word] - today.weekday()) % 7 or 7)
         if word in MONTHS and before.isdigit():  # "2 जनवरी", or "2 तारीख" of whichever month comes next
@@ -174,7 +178,8 @@ def days(text: str, today: date | None = None) -> int | None:
             found += [n for n, day in dates if day.day == int(before) and MONTHS[word] in (None, day.month)][:1]
         if word in UNITS and before.isdigit():
             found.append(round(int(before) * UNITS[word]))
-    return max(found, default=None)
+    found = [day for day in found if day not in not_then]
+    return max(found, default=max(not_then) + 1 if not_then else None)  # "आज तो नहीं" is tomorrow at best
 
 
 def depends(text: str) -> bool:
@@ -285,14 +290,15 @@ class Board:
                 amount, percent = None, max(rates)
         if amount and (amount not in amounts(said) or (in_their_words and amount not in in_their_words)):
             raise Rejected(f"{amount} was not said")
-        answer = Answer(value, quote, turn, amount, refused, percent)
+        answer, before = Answer(value, quote, turn, amount, refused, percent), self.shops[shop].answers.get(question_id)
+        if before and amount is not None and before.amount == amount:
+            answer = before  # said again, mostly in fewer words
         if question.kind == "when" and not refused:
             spoken = set(tokens(said))  # the reader may reword its quote
             named = days(" ".join(part for part in quote.split() if spoken.issuperset(tokens(part))))
             named = days(said) if named is None else named
             no = says_no(said)
             answer.days = days(asked) if named is None and not no else named
-            before = self.shops[shop].answers.get(question_id)
             if answer.days is None and not no and before and before.days is not None:
                 self.shops[shop].unclear.discard(question_id)
                 raise Rejected("they had already named a day")  # and this is only the tail of it, such as "आएगा।"

@@ -109,6 +109,7 @@ class Session:
                 "state": self._state(seat, shop["live"]),
                 "seconds": seat.call.seconds if seat.call else 0,
                 "talk": seat.call.talk if seat.call else [],
+                "english": seat.call.english if seat.call else {},
             }
         return {"text": self.text, "public_url": _public_url(), **board}
 

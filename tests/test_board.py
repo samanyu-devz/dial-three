@@ -93,6 +93,13 @@ def test_changed_price_replaces_the_old_one(board):
     assert board.total("A") == (2800, True)
 
 
+def test_the_same_price_said_again_keeps_the_fuller_quote(board):
+    """Seen live: "1350" took the place of "it will cost ₹1350 to service it"."""
+    first = says(board, "A", "It will cost ₹1350 to service it.", "price", 1350)
+    assert board.record("A", "price", "1350 rupees", "1350", 1350) == first
+    assert board.shops["A"].answers["price"] == first
+
+
 def test_new_condition_is_asked_next_and_only_in_live_calls(board):
     board.finish("C")
     board.hear("A", "गैस का अलग लगेगा")
@@ -172,6 +179,9 @@ def test_an_answer_we_could_not_use_is_marked_unclear_until_it_is(board):
         ("आज शाम को आ जाएगा", 0),
         ("इलेक्ट्रिशियन आएगा 3-4 घंटे में", 0),
         ("आज तो नहीं हो पाएगा", 1),
+        ("आज शाम को नहीं", 1),
+        ("आज ही हो जाएगा, कल नहीं", 0),
+        ("आज शाम को कर देंगे, कल की ज़रूरत नहीं", 0),
         ("कल सुबह", 1),
         ("दो दिन लगेंगे", 2),
         ("2 से 3 दिन", 3),

@@ -136,8 +136,7 @@ def test_a_whole_call_in_tamil(failures):
     made, person = phone(ANSWERS_IN_TAMIL, language="ta-IN")
     assert settled(made) and made.said[:2] == prompts.opening(made.board, "A")
     assert [line for line, _ in person.lines][-1] == SPEECH["ta-IN"].closing
-    in_english = [line.get("english") for line in made.talk if line["text"] == PRICE_IN_TAMIL]
-    assert in_english == [None if failures else "It will be 600 rupees."]
+    assert made.english.get(PRICE_IN_TAMIL) == (None if failures else "It will be 600 rupees.")
     assert not failures or faults["translator"] < 0, "or nothing went wrong after all"
 
 

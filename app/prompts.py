@@ -232,12 +232,26 @@ PLANNER = """You turn a customer's request in India into a short phone enquiry t
 
 def wording(language: str) -> str:
     speech = SPEECH[language]
-    return f"""You put a short phone enquiry to a shop in India into everyday spoken {speech.style}. You get the customer's own words and the lines of the enquiry in Hindi. Say the same as each Hindi line, the way a friendly person would on a quick call, and add nothing. The rest of the call sounds like this: {speech.look_first} {speech.other}
+    return f"""You put a short phone enquiry to a shop in India into everyday spoken {speech.style}. You get the customer's own words and the lines of the enquiry in Hindi. Say the same as each Hindi line, the way a friendly person would on a quick call, and add nothing. The rest of the call sounds like this: {speech.other}
 
 - request: what the customer needs, as one short polite sentence that ends in a full stop.
 - price: the question about the price, as one short question.
 - when: the question about how soon, as one short question. If it names a day, name the same day.
 - also: the last question, as one short question. Empty if there is none."""
+
+
+def translator(language: str) -> str:
+    return f"""You translate a phone call with a shopkeeper in India into plain English. A machine wrote the lines down, in everyday spoken {SPEECH[language].style.split()[0]}. You get one or more lines, numbered. Translate each by itself, under its own number.
+
+- Write English only, even if most of the line is in English already. Say what the line says, and nothing it doesn't. Never answer it, explain it or leave a part out.
+- Write each figure as one number in digits, even if part of it is in words. Keep every day and time, every yes and no, and every "if".
+- What costs extra stays extra, what is included stays included, and what they won't say stays unsaid.
+- A question stays a question."""
+
+
+def translation_schema(lines: int) -> dict:
+    """Named after the language, or it hands back a line that is half in English already."""
+    return _object({f"english_{n}": {"type": "string"} for n in range(1, lines + 1)})
 
 
 ASKED = {

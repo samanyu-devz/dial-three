@@ -114,6 +114,10 @@ def test_a_part_or_a_detail_from_another_call_has_a_tamil_question_too(board):
         ("It will be ready on Sunday.", days("संडे तक")),
         ("It will be ready on the 2nd.", days("2 तारीख")),
         ("It will be 600 rupees.", None),
+        ("We can do it this evening itself, no need for tomorrow.", 0),
+        ("It will be done today, not tomorrow.", 0),
+        ("Not today and not tomorrow.", 2),
+        ("No need to worry, it will be done tomorrow.", 1),
     ],
 )
 def test_when_it_will_be_done_in_english(said, expected):

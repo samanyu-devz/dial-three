@@ -190,7 +190,8 @@ class Reading(Call):
 
     def __init__(self, board: Board):
         self.board, self.shop = board, "A"
-        self.language, self._translations = board.shops["A"].language, {}
+        self.language, self._translations, self.english = board.shops["A"].language, {}, {}
+        self._on_change = lambda: None
 
 
 async def problems(case: Case) -> list[str]:

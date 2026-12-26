@@ -98,6 +98,8 @@ def test_the_enquiry_is_put_into_every_other_language_once(prism, model):
     model += [json.dumps(PLAN), json.dumps(IN_TAMIL)]
     plan = asyncio.run(planner.plan("1.5 ton AC service", languages))
     assert plan["wording"] == {"ta-IN": IN_TAMIL} and not model
+    # Seen live: shown as an example, it became the question about the price of a service.
+    assert SPEECH["ta-IN"].look_first not in prompts.wording("ta-IN")
     board = planner.make_board(plan, ["A", "B", "C"], languages)
     assert prompts.opening(board, "C")[1] == "AC service பண்ணணும். Service எவ்வளவு ஆகும்?"
     model.append(json.dumps(PLAN))
@@ -135,22 +137,27 @@ def test_a_decision_is_tried_twice(monkeypatch, failures, picked):
             asyncio.run(sarvam.decide({}, needed={}))
 
 
-@pytest.mark.parametrize("failures, english", [(0, "Gas is extra."), (1, "Gas is extra."), (2, None)])
-def test_a_translation_is_tried_twice(monkeypatch, failures, english):
-    monkeypatch.setenv("SARVAM_API_KEY", "test")
-    replies = [httpx.Response(503)] * failures + [httpx.Response(200, json={"translated_text": "Gas is extra."})]
+def test_each_line_is_translated_by_itself(monkeypatch):
+    async def ask_json(system, user, schema):
+        assert "spoken Tamil." in system and user == "1. 600 ஆகும்.\n2. Gas தனி."
+        assert schema["required"] == ["english_1", "english_2"]
+        return {"english_2": "Gas is extra.", "english_1": "It will be 600."}
 
-    def mayura(request):
-        assert request.url == "https://api.sarvam.ai/translate"
-        assert json.loads(request.content) == {
-            "input": "Gas தனி.", "source_language_code": "ta-IN", "target_language_code": "en-IN", "model": "mayura:v1"
-        }  # fmt: skip
-        return replies.pop(0)
+    monkeypatch.setattr(sarvam, "ask_json", ask_json)
+    english = asyncio.run(sarvam.translate(["600 ஆகும்.", "Gas தனி."], "ta-IN"))
+    assert english == ["It will be 600.", "Gas is extra."]
 
-    line, real = httpx.MockTransport(mayura), httpx.AsyncClient
-    monkeypatch.setattr(sarvam.httpx, "AsyncClient", lambda **options: real(transport=line, **options))
-    if english:
-        assert asyncio.run(sarvam.translate("Gas தனி.", "ta-IN")) == english
+
+@pytest.mark.parametrize("first, second", [("Gas தனி.", "Gas is extra."), ("", "Gas is extra."), ("Gas தனி.", None)])
+def test_a_line_handed_back_as_it_was_is_sent_again(monkeypatch, first, second):
+    answers = [first, second or first]
+
+    async def ask_json(system, user, schema):
+        return {"english_1": answers.pop(0)}
+
+    monkeypatch.setattr(sarvam, "ask_json", ask_json)
+    if second:
+        assert asyncio.run(sarvam.translate(["Gas தனி."], "ta-IN")) == [second]
     else:
         with pytest.raises(sarvam.SarvamError):
-            asyncio.run(sarvam.translate("Gas தனி.", "ta-IN"))
+            asyncio.run(sarvam.translate(["Gas தனி."], "ta-IN"))

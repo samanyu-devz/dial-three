@@ -548,9 +548,9 @@ function draw() {
     th.setAttribute('role', 'columnheader')
 
     const lines = shop.talk.slice(-2)
-    put($('live'), `live${n}`, 'td', [shop.state, lines], () => {
+    put($('live'), `live${n}`, 'td', [shop.state, lines, lines.map((line) => inEnglish(shop, line.text))], () => {
       if (shop.state === 'ringing') return invitation(shop, n)
-      if (lines.length) return lines.map((line) => say(line, shop.language))
+      if (lines.length) return lines.map((line) => say(line, shop))
       return shop.state === 'talking' ? [el('p', { className: 'say ours', textContent: 'Our AI is saying who it is and what you need.' })] : []
     }).setAttribute('role', 'cell')
 
@@ -582,7 +582,7 @@ function draw() {
       // The cord between this shop and the next one, pointing away from whoever brought it up.
       const cord = n >= from && n < Math.max(...waiting) ? 'right' : n < from && n >= Math.min(...waiting) ? 'left' : ''
       const answer = shop.cells[question.id]
-      const td = put(row, `cell${n}`, 'td', [answer, answer.state === 'asking' && shop.state, cord, question.kind === 'when' && shop.late], () => cell(question, shop, n, cord))
+      const td = put(row, `cell${n}`, 'td', [answer, inEnglish(shop, answer.quote), answer.state === 'asking' && shop.state, cord, question.kind === 'when' && shop.late], () => cell(question, shop, n, cord))
       td.style.setProperty('--hop', Math.abs(n - from) - 1) // how many shops the question passes on its way here
       td.setAttribute('role', 'cell')
     })
@@ -602,15 +602,16 @@ function draw() {
     put($('asks'), `ask${n}`, 'form', shop.asks, (node) => askForm(node, shop, n))
   })
 
-  shops.forEach((shop, n) => put($('talks'), `talk${n}`, 'section', shop.talk, () => [el('h3', { textContent: shop.name }), ...shop.talk.map((line) => say(line, shop.language))]))
+  shops.forEach((shop, n) => put($('talks'), `talk${n}`, 'section', [shop.talk, shop.english], () => [el('h3', { textContent: shop.name }), ...shop.talk.map((line) => say(line, shop))]))
   if (over) news.push(headline, because)
   if (news.length && url) $('news').textContent = news.join(' ')
   tick()
 }
 
-const say = ({ who, text, english }, lang = 'hi') => el('p', { className: who === 'caller' ? 'say ours' : 'say theirs' },
-  el('b', { textContent: who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang, textContent: text }),
-  ...(english ? [el('small', { textContent: english })] : []))
+const inEnglish = (shop, text) => shop.english?.[text]
+const say = ({ who, text }, shop) => el('p', { className: who === 'caller' ? 'say ours' : 'say theirs' },
+  el('b', { textContent: who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang: shop.language ?? 'hi', textContent: text }),
+  ...(inEnglish(shop, text) ? [el('small', { textContent: inEnglish(shop, text) })] : []))
 
 /** Which shops on the phone have yet to answer something another shop brought up. */
 const stillToAsk = ({ id, raised_by }) => state.shops.flatMap((shop, n) =>
@@ -722,7 +723,8 @@ function cell(question, shop, n, cord) {
   else if (question.kind !== 'info' && amount) words = rupees(amount)
   else if (question.kind === 'price') words = 'Free'
   else if (question.kind !== 'info') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Costs extra'
-  const heard = el('span', { className: 'quote', lang: /^[\x00-\x7f]*$/.test(quote) ? 'en' : 'hi', textContent: `“${quote}”` })
+  const said = inEnglish(shop, quote) ?? quote
+  const heard = el('span', { className: 'quote', lang: /[\u0900-\u0d7f]/.test(said) ? shop.language ?? 'hi' : 'en', textContent: `“${said}”` })
   if (!url) return [line(el('span', { className: 'value' }, el('span', { textContent: words }))), heard] // the example has no sound
   const button = el('button', { className: 'value', title: 'Hear them say it' }, el('span', { textContent: words }), el('i', { className: 'play' }, triangle()))
   button.onclick = () => play(button, `${url}/shops/${n}/clips/${turn}.wav`)

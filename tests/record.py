@@ -37,7 +37,9 @@ def follow(http: httpx.Client, url: str) -> list[tuple[int, dict]]:
 
 def main(text: str) -> None:
     with httpx.Client(base_url=SITE, timeout=60) as http:
-        made = http.post("/api/requests", json={"text": text, "shops": ["Shop 1", "Shop 2", "Shop 3"]})
+        made = http.post("/api/requests", json={
+            "text": text, "shops": ["Shop 1", "Shop 2", "Shop 3"], "languages": ["hi-IN", "ta-IN", "hi-IN"]
+        })  # fmt: skip
         request = made.raise_for_status().json()["id"]
         print(f"Watch it at {SITE}/#{request}", flush=True)
         url = f"/api/requests/{request}"

@@ -16,6 +16,7 @@ import wave
 from app.call import Call
 from app.languages import HINDI, SPEECH
 from app.prompts import charge_question, part_question
+from app.sarvam import SarvamError
 
 FAKE_KEYS = {
     "SARVAM_API_KEY": "test",
@@ -114,7 +115,41 @@ SCRIPT_IN_TAMIL = [
     (TAMIL.part.format("Pipe"), "Pipe-க்கு 350 ரூபாய்.", found([answer("pipe", "₹350", 350, "350 rupees for the pipe")])),
     (TAMIL.other, "இல்லங்க, அவ்வளவுதான்.", found([answer("other", "None", 0, "No, that's all")])),
 ]  # fmt: skip
-IN_ENGLISH = {
+IN_ENGLISH = {  # every line above, and every part of one that is quoted
+    "सर्विस का कितना लगेगा?": "How much will the service cost?",
+    "600 लगेगा, गैस का अलग से।": "It will be 600, gas is extra.",
+    "600 लगेगा": "It will be 600",
+    "गैस का अलग से": "gas is extra",
+    "गैस रिफिल का कितना लगेगा?": "How much will the gas refill cost?",
+    "गैस का ढाई हज़ार।": "2,500 for the gas.",
+    "कल तक हो जाएगा?": "Will it be done by tomorrow?",
+    "कल सुबह आ जाएँगे। पाइप बदलना पड़ा तो 400 अलग।": "We'll come tomorrow morning. "
+    "If the pipe has to be changed, it's 400 extra.",
+    "कल सुबह": "tomorrow morning",
+    "पाइप बदलना पड़ा तो 400 अलग": "If the pipe has to be changed, it's 400 extra",
+    charge_question("GST"): "Is GST included in this, or is it extra?",
+    "GST इसी में है।": "GST is included.",
+    "और कोई चार्ज तो नहीं लगेगा?": "There won't be any other charge, will there?",
+    "नहीं जी, बस इतना ही।": "No, that's all.",
+    "AC किस कंपनी का है?": "Which company made the AC?",
+    "जी, बता दिया। कितना लगेगा?": "Yes, I've told you. How much will it cost?",
+    "साढ़े सात सौ रुपये।": "750 rupees.",
+    charge_question("गैस रिफिल"): "Is the gas refill included in this, or is it extra?",
+    "नहीं, गैस उसी में शामिल है।": "No, gas is included in that.",
+    "गैस उसी में शामिल है": "gas is included in that",
+    "आज शाम को कर देंगे।": "We'll do it this evening.",
+    "आज शाम को": "this evening",
+    "नहीं, GST नहीं लगता।": "No, there is no GST.",
+    "GST नहीं लगता": "there is no GST",
+    part_question("पाइप"): "If the pipe is needed, how much will it cost?",
+    "पाइप के साढ़े तीन सौ।": "350 for the pipe.",
+    "नहीं नहीं।": "No, no.",
+    "540 प्लस 18% GST।": "540 plus 18% GST.",
+    "वो तो देखकर ही बता पाएँगे।": "We can only tell you once we've seen it.",
+    "दो दिन लगेंगे।": "It will take two days.",
+    "पाइप के 500।": "500 for the pipe.",
+    "नहीं जी।": "No.",
+    SPEECH[HINDI].closing: "Thank you very much, I will tell them. Goodbye!",
     TAMIL.opening: "Hello, I am a customer's AI assistant speaking, this call is being recorded.",
     f"{IN_TAMIL['request']} {IN_TAMIL['price']}": "The AC needs a service. How much will the service cost?",
     IN_TAMIL["price"]: "How much will the service cost?",
@@ -135,8 +170,11 @@ IN_ENGLISH = {
 }
 
 
-async def translated(line: str, language: str) -> str:
-    return IN_ENGLISH[line]
+async def translated(lines: list[str], language: str) -> list[str]:
+    english = [IN_ENGLISH.get(line) or IN_ENGLISH.get(f"{line}।", "").rstrip(".") for line in lines]
+    if not all(english):
+        raise SarvamError(f"{lines[english.index('')]!r} is not written out in English")
+    return english
 
 
 def beep() -> bytes:

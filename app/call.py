@@ -55,7 +55,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from app import prompts
 from app.board import Board, Rejected, days, depends, mend_numbers, subject, tokens
-from app.languages import HINDI, SPEECH
+from app.languages import HINDI, LETTERS, SPEECH
 from app.sarvam import SarvamError, ask_json, decide, translate
 
 # LiveKit's native library prints about 65 harmless lines a call, some of them marked as errors.
@@ -283,7 +283,9 @@ class Call:
         self._on_change = on_change
         self._reading = asyncio.Lock()
         self._unread: list[str] = []
+        self.english: dict[str, str] = {}  # what was said, for the customer to read
         self._translations: dict[str, asyncio.Task] = {}
+        self._translating = asyncio.Lock()
         self._jobs: set[asyncio.Task] = set()
         self._closing = self._prompted = self._hanging = self._stuck = False
         self._holds = self._stalled = 0
@@ -377,7 +379,7 @@ class Call:
 
     def _we_said(self, line: str) -> None:
         self.talk.append({"who": "caller", "text": line})
-        self._job(self._subtitle(self.talk[-1]))
+        self._job(self._english(line))
 
     async def _instructions(self, talk: list[dict]) -> str:
         """What the talker is told before each reply. It goes by our last line and what they said to that."""
@@ -393,21 +395,36 @@ class Call:
         If that fails or takes too long, they get the line as it is: a figure is still a figure.
         """
         line = text.rstrip("…")
-        if self.language == HINDI or line.isascii() or line[:1] == "(":  # a note from us is in English already
+        if (
+            self.language == HINDI or not LETTERS.search(line) or line[:1] == "("
+        ):  # a note from us is in English already
             return text
         if line not in self._translations:
-            self._translations[line] = asyncio.create_task(translate(line, self.language))
+            self._translations[line] = asyncio.create_task(translate([line], self.language))
         try:
-            return await asyncio.wait_for(asyncio.shield(self._translations[line]), patience) + text[len(line) :]
+            [english] = await asyncio.wait_for(asyncio.shield(self._translations[line]), patience)
         except (SarvamError, TimeoutError):
             return text
-
-    async def _subtitle(self, line: dict) -> str:
-        """Put the English under a line for the customer. Returns what the rules go by."""
-        if (english := await self._english(line["text"])) != line["text"]:
-            line["english"] = english
+        if text not in self.english:
+            self.english[text] = english + text[len(line) :]
             self._on_change()
-        return english
+        return self.english[text]
+
+    async def _subtitles(self) -> None:
+        """A Hindi shop's lines in English, for the customer alone. What fails goes along with the next reply."""
+        if self.language != HINDI:
+            return
+        async with self._translating:
+            said = [line["text"] for line in self.talk]
+            quotes = [answer.quote for answer in self.board.shops[self.shop].answers.values()]
+            new = [text for text in dict.fromkeys(said + quotes) if LETTERS.search(text) and text not in self.english]
+            if not new:
+                return
+            try:
+                self.english |= zip(new, await translate(new, HINDI), strict=True)
+            except SarvamError:
+                return
+        self._on_change()
 
     async def _read(self, reply: str, clip: bytes = b"") -> None:
         reply = mend_numbers(reply)
@@ -415,9 +432,8 @@ class Call:
         asked = self.said[-1] if self.said else ""
         self.talk.append({"who": "shop", "text": reply})
         self._on_change()
-        line = self.talk[-1]
         async with self._reading:  # replies are read in the order they were spoken
-            asked, own_words, reply = await self._english(asked), reply, await self._subtitle(line)
+            asked, own_words, reply = await self._english(asked), reply, await self._english(reply)
             self.board.hear(self.shop, reply, own_words if own_words != reply else "")
             self.clips.append(clip)
             self._unread.append(reply)
@@ -433,6 +449,7 @@ class Call:
             still_open = self.board.pending(self.shop)
             going_nowhere = still_open == was_open and not self.board.shops[self.shop].asks
             self._stalled = self._stalled + 1 if going_nowhere else 0
+        self._job(self._subtitles())
         if not still_open or self._stalled >= MAX_STALLED:
             await self._close()
             return
@@ -601,6 +618,7 @@ class Call:
         self.ended = self.ended or time.time()
         self.board.finish(self.shop)
         self._on_change()
+        self._job(self._subtitles())
 
     async def _watch(self) -> None:
         """Speaks up when the line goes quiet, and ends a call that nobody joins or that runs too long."""

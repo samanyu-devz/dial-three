@@ -233,13 +233,17 @@ async def speak(ws: WebSocket) -> None:
 async def think(request: Request):
     body = await request.json()
     system, last = body["messages"][0]["content"], body["messages"][-1]["content"]
+    to_english = system in map(prompts.translator, SPEECH)
     await asyncio.sleep(THINK)
-    if failing("talker" if body.get("stream") else "reader"):
+    if failing("talker" if body.get("stream") else "translator" if to_english else "reader"):
         return Response(status_code=500)
     while body.get("stream") and faults["hang"] > 0:  # takes the talker's request and never answers
         if await request.is_disconnected():
             faults["hang"] -= 1
         await asyncio.sleep(0.05)
+    if to_english:
+        lines = re.findall(r"^\d+\. (.+)$", last, re.M)
+        return completion("message", json.dumps({f"english_{n}": english(line) for n, line in enumerate(lines, 1)}))
     if not body.get("stream"):
         written = {prompts.PLANNER: PLAN, prompts.wording("ta-IN"): IN_TAMIL}
         reply = written[system] if system in written else reader(last)
@@ -256,19 +260,15 @@ async def decide(request: Request) -> dict:
     return {"answers": {name: {"type": "choice", "choice": DECISIONS[name]} for name in questions}}
 
 
-@sarvam.post("/translate")
-async def translate(request: Request):
-    line = (await request.json())["input"]
-    await asyncio.sleep(THINK)
-    if failing("translator"):
-        return Response(status_code=500)
-    for ours, english in (
-        (TAMIL.charge, "Will {} be included in this, or will it be separate?"),
-        (TAMIL.how_much, "How much will {} cost?"),
-    ):
-        if named := re.fullmatch(re.escape(ours).replace(r"\{\}", "(.+)"), line):
-            return {"translated_text": english.format(named[1])}
-    return {"translated_text": IN_ENGLISH.get(line, line)}
+def english(line: str) -> str:
+    for speech in SPEECH.values():
+        for ours, theirs in (
+            (speech.charge, "Will {} be included in this, or will it be separate?"),
+            (speech.how_much, "How much will {} cost?"),
+        ):
+            if named := re.fullmatch(re.escape(ours).replace(r"\{\}", "([ -~]+)"), line):
+                return theirs.format(named[1])
+    return IN_ENGLISH.get(line, "(not written out in English)")
 
 
 def failing(service: str) -> bool:
@@ -333,7 +333,7 @@ def shopkeeper(system: str, heard: str) -> str:
             means[extra] = ("Extra", None)
     else:
         hindi, tamil, english, means = "हाँ जी, बोलिए।", "சொல்லுங்க.", "Tell me.", {}
-    IN_ENGLISH[tamil] = english
+    IN_ENGLISH[hindi] = IN_ENGLISH[tamil] = english
     MEANING[hindi] = MEANING[english] = means
     return tamil if "Tamil" in system else hindi
 

@@ -15,7 +15,7 @@ uv venv --python 3.12 && uv pip install -r requirements.txt    # first time; the
 .venv/Scripts/python -m pytest                      # offline, no keys, about four minutes
 .venv/Scripts/python -m pytest tests/test_call.py::test_an_invented_price_is_refused_and_asked_again
 .venv/Scripts/python -m tests.reading 2             # 72 typical replies through the real reader, twice over
-.venv/Scripts/python -m tests.reading 1 tamil       # 16 Tamil ones instead, through Mayura as well
+.venv/Scripts/python -m tests.reading 1 tamil       # 16 Tamil ones instead, translated first
 .venv/Scripts/python -m tests.practice 1            # one live session (two calls); no number runs the five in Hindi, 6 and 7 are Hindi with Tamil
 .venv/Scripts/python -m tests.record                # saves one live session for /#recording; the app must be running
 uvx ruff check && uvx ruff format
@@ -52,13 +52,13 @@ They run in parallel, so the board is always one reply behind the talker. Code t
 
 Each shop has its own (`Shop.language`). `languages.py` holds what the caller says word for word, and the voices.
 
-- English is the bridge. The board's rules, `just_told` and the reader know Hindi and English, so in any other call `Call._english` first puts our last line and their reply through Mayura. Hindi calls are never translated, and adding a language must not change a word of what they are told.
+- English is the bridge. The board's rules, `just_told` and the reader know Hindi and English, so in any other call `Call._english` first has `sarvam.translate` (105B) put our last line and their reply into English. Mayura lost an "if" and made "300 extra" into "300 is waived". Hindi calls are read in Hindi: their English (`Call._subtitles`, one request per reply) is only for the customer's screen. Adding a language must not change a word of what they are told.
 - The board keeps both: `heard` is the English and `own_words` the original. A figure has to be in both, unless part of it is written in words (`TAMIL_FIGURE`: "ரெண்டாயிரத்து 500").
 - If a translation fails, or the talker would wait longer than `TRANSLATE_SECS`, the rules get the line as it was spoken. A figure still counts then, but a yes doesn't.
 - `plan` writes the questions in Hindi and then puts them into the other languages in use. A charge that comes up during the calls only has a Hindi and an English name, so `ask_of` puts the English one into the language's fixed sentence.
 - Smart Turn wasn't trained on Tamil. With `knows_pauses=False` a turn ends after about a second of silence, so a long pause can split one reply into two.
 - Saaras runs in `codemix` for Tamil: it has one letter for k and g, so "gas" and "case" would look the same in Tamil script.
-- Tamil has only been tested offline so far. Nobody who speaks it has checked its lines, and "What the real models get wrong" below is all from Hindi.
+- Tamil has been tried in two real calls, both between AIs. Nobody who speaks it has checked its lines, and "What the real models get wrong" below is all from Hindi.
 
 ## Taking turns
 
@@ -124,7 +124,7 @@ The `web` folder must also work as plain files with no server: `/#recording` pla
 ## Outside services
 
 - Pipecat is pinned to 1.19.0 and its API changes quickly. Check names in `.venv/Lib/site-packages/pipecat`, not from memory.
-- At the pay-as-you-go tier Sarvam lists 60 requests a minute for its two 105B models, and 50 for `gemma4`. The docs don't say whether the two share it, so `MAX_LIVE_CALLS` assumes they do. Leave a minute between two big live test runs, or refused requests look like wrong answers.
+- At the pay-as-you-go tier Sarvam lists 60 requests a minute for its two 105B models, and 50 for `gemma4`. The docs don't say whether the two share it, so `MAX_LIVE_CALLS` assumes they do. It was set before the English was added: a Hindi call now makes about 12 requests a minute and a Tamil one about 17, so two sessions at once can go over 60. It still has to come down. Leave a minute between two big live test runs, or refused requests look like wrong answers.
 - Hosts put the visitor's address in `X-Real-IP` (Railway) or `X-Forwarded-For`. If neither arrives, every visitor counts as one and shares a quarter of `REQUESTS_PER_DAY`.
 - Cloudflare quick tunnels don't carry server-sent events. Open the customer page on localhost and set `PUBLIC_URL` to the tunnel for phones.
 - Optional settings: `PUBLIC_URL`, `LOG_LEVEL`, `REQUESTS_PER_DAY`.
