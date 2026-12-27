@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from app.board import NEVER, Board, Question, Rejected, amounts, days, depends, mend_numbers
+from app.board import NEVER, Board, Question, Rejected, amounts, days, depends, mend_numbers, nothing_else
 
 
 @pytest.fixture
@@ -293,3 +293,26 @@ def test_checking_can_be_free_but_not_after_they_named_a_price(board):
     with pytest.raises(Rejected):
         says(board, "B", "और कुछ नहीं", "price", 0)
     assert board.total("B") == (500, True)
+
+
+@pytest.mark.parametrize(
+    "said, expected",
+    [
+        ("नहीं, कोई और चार्ज नहीं लगेगा।", True),
+        ("नहीं जी, और कोई चार्ज नहीं लगेगा।", True),
+        ("इसके अलावा कुछ नहीं।", True),
+        ("No, there are no other charges.", True),
+        ("No, no, there is nothing else.", True),
+        ("There won't be any other charge.", True),
+        ("और कोई चार्ज लगेगा तो बता देंगे", False),
+        ("कोई और दिन नहीं हो पाएगा", False),
+        ("There are other charges.", False),
+        ("नहीं जी, कल हो जाएगा।", False),
+        ("कोई दिक्कत नहीं है", False),
+        ("गैस का अलग से लगेगा", False),
+        ("और कोई चार्ज नहीं, अगर पाइप ठीक है तो", False),
+        ("और कोई चार्ज अभी पता नहीं", False),
+    ],
+)
+def test_whether_they_said_nothing_else_is_charged(said, expected):
+    assert nothing_else(said) == expected

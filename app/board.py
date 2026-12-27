@@ -182,6 +182,26 @@ def days(text: str, today: date | None = None) -> int | None:
     return max(found, default=max(not_then) + 1 if not_then else None)  # "आज तो नहीं" is tomorrow at best
 
 
+NOTHING_ELSE = re.compile(
+    r"(और कोई|कोई और|अलावा).*(चार्ज|पैसा|पैसे|खर्च).*नहीं|(अलावा|और) कुछ( भी)? नहीं"
+    r"|\bno (other|more|extra|additional) (charge|cost|fee)|\bnothing (else|more|extra)"
+    r"|(n['’]t|\bnot)\b.*\bany (other|more|extra|additional) (charge|cost|fee)",
+    re.I,
+)
+EXTRA = re.compile(r"अलग से|एक्स्ट्रा|\b(extra|separate|separately|additional)\b", re.I)
+
+
+def nothing_else(text: str) -> bool:
+    """Whether they said that nothing more is charged, whatever we had asked."""
+    clauses = re.split(r"[।.,;!?]", unicodedata.normalize("NFC", text))
+    return not depends(text) and any(NOTHING_ELSE.search(clause) and "पता" not in clause for clause in clauses)
+
+
+def names_an_extra(text: str) -> bool:
+    """Whether they seem to say that something is charged on top."""
+    return bool(EXTRA.search(text)) and not says_no(text)
+
+
 def depends(text: str) -> bool:
     """Whether the words make a charge hang on something that may not happen."""
     words = tokens(text)

@@ -39,7 +39,7 @@ logger.add(sys.stderr, level=os.getenv("LOG_LEVEL", "WARNING"), diagnose=False)
 KEYS = ["SARVAM_API_KEY", "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
 WEB = Path(__file__).parent.parent / "web"
 KEEP_SECS = 60 * 60
-MAX_LIVE_CALLS = 6  # together they peak at 50 of the 60 requests a minute Sarvam allows on its 105B models
+MAX_LIVE_CALLS = 3  # three Tamil calls make about 50 of the 60 requests a minute Sarvam allows on its 105B models
 MAX_AUDIO_BYTES = 2_000_000
 AUDIO_TYPES = {"audio/webm", "audio/mp4", "audio/ogg", "audio/wav"}
 

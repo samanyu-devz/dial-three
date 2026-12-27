@@ -473,8 +473,26 @@ fetch('recording/events.json', { method: 'HEAD' }).then((response) => {
 function example() {
   const price = { id: 'price', label: 'Price', kind: 'price', raised_by: null }
   const gas = { id: 'gas', label: 'Gas refill', kind: 'extra', raised_by: 'Shop 1' }
+  const english = {
+    'सर्विस का कितना लगेगा?': 'How much for the service?',
+    '600 लगेगा, गैस का अलग से।': 'It will be 600, gas is extra.',
+    '600 लगेगा': 'It will be 600',
+    'गैस का अलग से': 'gas is extra',
+    'गैस का कितना लगेगा?': 'How much for the gas?',
+    'साढ़े सात सौ रुपये।': '750 rupees.',
+    'साढ़े सात सौ': '750',
+    'गैस भरने का अलग से लगेगा?': 'Is the gas refill extra?',
+    '650 लगेंगे।': 'It will be 650.',
+    '650 लगेंगे': 'It will be 650',
+    'गैस का ढाई हज़ार।': '2,500 for the gas.',
+    'गैस का ढाई हज़ार': '2,500 for the gas',
+    'गैस उसी में शामिल है।': 'The gas is included.',
+    'उसी में शामिल है': 'included',
+    'गैस के 1800 अलग से।': '1,800 extra for the gas.',
+    'गैस के 1800': '1,800 for the gas',
+  }
   const shops = [1, 2, 3].map((n) => ({
-    name: `Shop ${n}`, state: 'talking', live: true, complete: false, total: null, late: 0, seconds: 14,
+    english, name: `Shop ${n}`, state: 'talking', live: true, complete: false, total: null, late: 0, seconds: 14,
     talk: [{ who: 'caller', text: 'सर्विस का कितना लगेगा?' }], cells: { price: { state: 'asking' }, gas: { state: 'asking' } },
   }))
   const next = { shops, questions: [price], within: null, best: null, could_be_better: [], in_case: {} }

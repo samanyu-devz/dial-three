@@ -50,7 +50,7 @@ def calls(monkeypatch):
             async def queue(frames, call=call):
                 call.sent += frames
 
-            async def reader(reply, asked, call=call):
+            async def reader(reply, asked, again=False, call=call):
                 return call.replies.pop(0)
 
             async def known(question, call=call):
@@ -159,7 +159,7 @@ def test_a_reply_we_could_not_read_is_read_again_with_the_next(calls):
         board, a, _ = await calls()
         seen = []
 
-        async def reader(reply, asked):
+        async def reader(reply, asked, again=False):
             seen.append(reply)
             if len(seen) == 1:
                 raise SarvamError
@@ -214,6 +214,78 @@ def test_a_charge_named_only_under_other_charges_still_counts(calls):
         a.replies = [found([price(600, "600 लगेगा"), answer("other", "₹200 visit", 200, "विज़िट के 200")])]
         await a._read("600 लगेगा, विज़िट के 200")
         assert board.total("A") == (800, True)
+
+    asyncio.run(run())
+
+
+def test_a_charge_the_reader_overlooked_is_looked_for_again(calls):
+    """Seen live: the screen assembly was lost, and the shop was picked at ₹3,500."""
+
+    async def run():
+        board, a, b = await calls()
+        said = "3500 रुपये और स्क्रीन असेंबली अलग से लगेगी।"
+        only_the_price = found([price(3500, "3500 रुपये")])
+        assembly = condition("Screen assembly", "स्क्रीन असेंबली", "Extra", None, "स्क्रीन असेंबली अलग से लगेगी")
+        a.replies = [only_the_price, found([price(3500, "3500 रुपये")], [assembly])]
+        await a._read(said)
+        assert not a.replies and board.total("A") == (3500, False)
+        assert [q.label for q in board.pending("B")] == ["Price", "Screen assembly"]
+
+        b.replies = [only_the_price, only_the_price]
+        await b._read(said)
+        assert not b.replies and board.total("B")[0] == 3500, "twice at most"
+
+        a.replies = [found([answer("assembly_screen", "₹300", 300, "अलग से 300")])]
+        await a._read("अलग से 300")
+        assert board.total("A") == (3800, True), "a charge that was read is not looked for again"
+
+    asyncio.run(run())
+
+
+def test_a_second_look_that_fails_keeps_the_first(calls):
+    async def run():
+        board, a, _ = await calls()
+        first = [found([price(3500, "3500 रुपये")])]
+
+        async def reader(reply, asked, again=False):
+            if first:
+                return first.pop()
+            raise SarvamError
+
+        a._ask_reader = reader
+        await a._read("3500 रुपये, असेंबली अलग से")
+        assert board.total("A")[0] == 3500
+
+    asyncio.run(run())
+
+
+def test_a_shop_that_said_nothing_else_is_not_asked_again(calls):
+    """Seen live: all three shops had said so already, and were asked once more at the end."""
+
+    async def run():
+        board, a, _ = await calls()
+        fitting = Question("fitting", "Fitting", "फिटिंग का अलग से लगेगा?", "extra", "B", "फिटिंग")
+        board.questions |= {"fitting": fitting, OTHER.id: OTHER}
+        a.replies = [found([price(3500, "3500 रुपये")])]
+        await a._read("3500 रुपये")
+        a.talk.append({"who": "caller", "text": fitting.ask})
+        no_more = "नहीं, कोई और चार्ज नहीं लगेगा।"
+        assert prompts.just_told(OTHER, fitting.ask, no_more), "nor by the talker, which answers before the board knows"
+        a.replies = [found([answer("fitting", "included", 0, "कोई और चार्ज नहीं लगेगा")])]
+        await a._read(no_more)
+        assert board.total("A") == (3500, True) and not board.pending("A")
+
+    asyncio.run(run())
+
+
+def test_nothing_else_but_a_charge_is_still_asked_about(calls):
+    async def run():
+        board, a, _ = await calls()
+        board.questions[OTHER.id] = OTHER
+        fitting = condition("Fitting", "फिटिंग", "₹200", 200, "200 फिटिंग के")
+        a.replies = [found([price(5000, "5000")], [fitting])]
+        await a._read("5000, और कोई चार्ज नहीं, बस 200 फिटिंग के।")
+        assert [q.id for q in board.pending("A")] == ["other"]
 
     asyncio.run(run())
 
@@ -527,7 +599,7 @@ def test_a_tamil_shop_is_read_in_english(calls, translated):
         system = await b._instructions(TAMIL_TALK)
         assert "Ask this now:\n- When பத்தி" in system, "the talker already knows the price, before the reader does"
 
-        async def reader(reply, asked):
+        async def reader(reply, asked, again=False):
             assert (reply, asked) == (IN_ENGLISH[SAID_IN_TAMIL], IN_ENGLISH[ASKED_IN_TAMIL])
             return found([price(600, "600 rupees")], [{**GAS, "quote": "gas is extra"}])
 
@@ -575,7 +647,7 @@ def test_a_hindi_shop_is_read_in_hindi_and_shown_in_english(calls, translated, m
         await asyncio.sleep(0)
         assert not translated, "nothing waits for it, so it can go along with the reply"
 
-        async def reader(reply, asked):
+        async def reader(reply, asked, again=False):
             assert (reply, asked) == ("जी, 600 लगेगा।", "कितना लगेगा?")
             return found([price(600, "600 लगेगा")])
 
@@ -630,7 +702,7 @@ def test_without_a_translation_the_call_goes_on(calls, monkeypatch, fails):
         system = await b._instructions(TAMIL_TALK)
         assert "- When பத்தி" in system.split("Only if")[0], "600 is taken for the price"
         said = SAID_IN_TAMIL if fails else IN_ENGLISH[SAID_IN_TAMIL]
-        b.replies = [found([price(600, said)])]
+        b.replies = 2 * [found([price(600, said)])]  # their line names an extra, so it is read twice
         await b._read(SAID_IN_TAMIL)
         assert board.shops["B"].heard == [said] and board.total("B")[0] == 600
 

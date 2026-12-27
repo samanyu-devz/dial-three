@@ -32,9 +32,10 @@ def _client() -> AsyncOpenAI:
     )
 
 
-async def ask_json(system: str, user: str, schema: dict) -> dict:
-    """Ask for JSON matching the schema. Tries twice."""
-    for attempt, temperature in ((1, 0), (2, 0.5)):  # at 0 again, the same request would fail the same way
+async def ask_json(system: str, user: str, schema: dict, again: bool = False) -> dict:
+    """Ask for JSON matching the schema. Tries twice. `again` is for a request already made whose answer won't do."""
+    # At 0 again, the same request would fail the same way.
+    for attempt, temperature in ((1, 0.5 if again else 0), (2, 0.5)):
         try:
             response = await _client().chat.completions.create(
                 model=MODEL,

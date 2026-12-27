@@ -54,7 +54,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from app import prompts
-from app.board import Board, Rejected, days, depends, mend_numbers, subject, tokens
+from app.board import Board, Rejected, days, depends, mend_numbers, names_an_extra, nothing_else, subject, tokens
 from app.languages import HINDI, LETTERS, SPEECH
 from app.sarvam import SarvamError, ask_json, decide, translate
 
@@ -442,8 +442,11 @@ class Call:
                 found = await self._ask_reader("\n".join(self._unread), asked)
             except SarvamError:
                 return  # read again together with the next reply
+            found = await self._look_again(found, "\n".join(self._unread), asked)
             self._unread.clear()
             self._apply(found, asked)
+            if not self._charges(found) and nothing_else(reply) and "other" in {q.id for q in was_open}:
+                self._try(self.board.record, "other", "No other charges", reply, 0)
             if found["shop_asks"] and not await self._known(found["shop_asks"]) and not self._closing:
                 self._try(self.board.ask_customer, found["shop_asks"], found["asks_quote"])
             still_open = self.board.pending(self.shop)
@@ -456,9 +459,26 @@ class Call:
         self._on_change()
         await self._carry_on()
 
-    async def _ask_reader(self, reply: str, asked: str) -> dict:
+    async def _ask_reader(self, reply: str, asked: str, again: bool = False) -> dict:
         question = prompts.reader_input(self.board, self.shop, asked, reply)
-        return await ask_json(prompts.READER, question, prompts.reader_schema(self.board, asked))
+        return await ask_json(prompts.READER, question, prompts.reader_schema(self.board, asked), again)
+
+    def _charges(self, found: dict) -> bool:
+        """Whether the reader found something that costs extra, or may do."""
+        extras = {q.id for q in self.board.questions.values() if q.kind in ("extra", "maybe")}
+        return any(c["kind"] in ("costs_money", "only_if_needed") for c in found["new_conditions"]) or any(
+            a["question_id"] in extras and a["status"] in ("costs_money", "only_if_needed") for a in found["answers"]
+        )
+
+    async def _look_again(self, found: dict, reply: str, asked: str) -> dict:
+        """The reader at times overlooks a charge, and then that shop looks cheaper than it is."""
+        if self._charges(found) or not names_an_extra(reply):
+            return found
+        try:
+            second = await self._ask_reader(reply, asked, True)
+        except SarvamError:
+            return found
+        return second if self._charges(second) else found
 
     async def _known(self, question: str) -> bool:
         """Whether the talker can answer this by itself, if only by saying that the customer doesn't know either."""

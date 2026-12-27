@@ -38,6 +38,8 @@ They run in parallel, so the board is always one reply behind the talker. Code t
 
 - `prompts.just_told` crosses off what their last words seem to answer, or the talker asks for it again. A wrong guess is back on its list one reply later.
 - `_carry_on` speaks up when our last line asked nothing but a question is now open. It says `prompts.next_question` itself, because a talker that thinks it is done only repeats "ठीक है जी।". It detects this by looking for `?`, so every question the AI asks must end with one.
+- `_look_again` reads a reply a second time when it sounds like an extra charge (`names_an_extra`) and the reader found none. One missed charge once made the wrong shop best.
+- `nothing_else` settles `OTHER` when they say so unasked, unless the reader found a charge in the same reply. Otherwise every shop is asked again at the end.
 - `_unread` holds replies the reader failed on and reads them with the next one.
 - `Shop.unclear` makes the talker ask again when the board rejected an answer.
 - `_watch` notices a quiet line, and `Ear.our_turn` says who owes the next words. If we do, a request has failed or is hanging: it is dropped, tried once more, then the call ends. If the shop does, it is asked to hold, asked if it's there, or thanked and left.
@@ -124,7 +126,7 @@ The `web` folder must also work as plain files with no server: `/#recording` pla
 ## Outside services
 
 - Pipecat is pinned to 1.19.0 and its API changes quickly. Check names in `.venv/Lib/site-packages/pipecat`, not from memory.
-- At the pay-as-you-go tier Sarvam lists 60 requests a minute for its two 105B models, and 50 for `gemma4`. The docs don't say whether the two share it, so `MAX_LIVE_CALLS` assumes they do. It was set before the English was added: a Hindi call now makes about 12 requests a minute and a Tamil one about 17, so two sessions at once can go over 60. It still has to come down. Leave a minute between two big live test runs, or refused requests look like wrong answers.
+- At the pay-as-you-go tier Sarvam lists 60 requests a minute for its two 105B models, and 50 for `gemma4`. The docs don't say whether the two share it, so `MAX_LIVE_CALLS` assumes they do. A Hindi call makes about 12 requests a minute and a Tamil one about 17, so it allows one session of three calls at a time. Leave a minute between two big live test runs, or refused requests look like wrong answers.
 - Hosts put the visitor's address in `X-Real-IP` (Railway) or `X-Forwarded-For`. If neither arrives, every visitor counts as one and shares a quarter of `REQUESTS_PER_DAY`.
 - Cloudflare quick tunnels don't carry server-sent events. Open the customer page on localhost and set `PUBLIC_URL` to the tunnel for phones.
 - Optional settings: `PUBLIC_URL`, `LOG_LEVEL`, `REQUESTS_PER_DAY`.

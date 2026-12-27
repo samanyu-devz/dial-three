@@ -2,7 +2,7 @@
 
 import re
 
-from app.board import Board, Question, amounts, days, says_no, subject, tokens
+from app.board import Board, Question, amounts, days, nothing_else, says_no, subject, tokens
 from app.languages import HINDI, SPEECH
 
 
@@ -74,7 +74,7 @@ def just_told(question: Question, asked: str, reply: str) -> bool:
             return True  # "संडे तक मिल जाएगा?" "हाँ मिल जाएगा"
         return named is not None and (named > 0 or just_asked(question, asked))
     if question.id == "other":
-        return bool(re.search(ASKED["other"], reply, re.I))  # "और कोई चार्ज नहीं है"
+        return nothing_else(reply) or bool(re.search(ASKED["other"], reply, re.I))  # "और कोई चार्ज नहीं है"
     if question.kind == "info":  # "3 महीने की वारंटी है" names what we were about to ask
         same = subject(f"{question.ask} {question.label}") & subject(reply)
         return any(len(word) > 3 and not word.endswith(("गा", "गी", "गे")) for word in same)
