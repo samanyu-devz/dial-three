@@ -125,6 +125,8 @@
   .meter { container-type: inline-size; background: var(--deep); border-radius: 8px; margin: 0 calc(-.3 * var(--pad)); padding: .85rem .9rem .45rem; min-height: 5.6rem; }
   .meter strong { position: relative; display: block; width: fit-content; color: var(--lit); font-size: min(2.7rem, 150cqi / var(--digits)); font-weight: 800; line-height: .95; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
   .meter small { display: block; margin-top: .45rem; font-size: 1rem; line-height: 1.25; }
+  .meter .sum { font-weight: 700; }
+  .meter .sum + small { margin-top: .15rem; }
   .meter.jump { animation: jump 1.6s ease-out; }
   .best .meter { box-shadow: 0 0 0 3px var(--lit); }
   .won .meter { background: var(--lit); color: var(--ink); }
@@ -573,7 +575,7 @@ function draw() {
     }).setAttribute('role', 'cell')
 
     const best = bestShops().includes(shop)
-    const td = put($('bill'), `bill${n}`, 'td', [shop.total, shop.complete, shop.live, best && over, ifNeeded(shop)], (td) => bill(td, shop, best && over))
+    const td = put($('bill'), `bill${n}`, 'td', [shop.total, shop.complete, shop.live, best && over, ifNeeded(shop), breakdown(shop)], (td) => bill(td, shop, best && over))
     td.classList.toggle('best', best)
     td.classList.toggle('won', best && over)
     td.setAttribute('role', 'cell')
@@ -702,6 +704,16 @@ function verdict() {
   return [`${names} ${are} cheapest at ${total}.`, why]
 }
 
+/** "₹600 + ₹50 cake box": what the full bill is made of. Empty if it is only the price. */
+function breakdown(shop) {
+  const parts = state.questions.filter(({ id, kind }) => ['price', 'extra'].includes(kind) && (shop.cells[id].amount || shop.cells[id].percent))
+    .map(({ id, kind, label }) => {
+      const { amount, percent } = shop.cells[id]
+      return kind === 'price' ? rupees(amount) : `${percent ? `${percent}%` : rupees(amount)} ${inSentence(label)}`
+    })
+  return parts.length > 1 ? parts.join(' + ') : ''
+}
+
 function bill(td, shop, won) {
   if (shop.total === null) return [shop.live ? el('span', { className: 'blank' }) : el('span', { className: 'quiet', textContent: 'No price' })]
   const before = td.total ?? shop.total
@@ -709,11 +721,11 @@ function bill(td, shop, won) {
   const figure = el('span')
   td.style.setProperty('--digits', String(shop.total).length + 1) // with the rupee sign, to fit its box
   roll(figure, before, shop.total)
-  const first = firstPrice(shop)
+  const sum = breakdown(shop)
   const extra = list(ifNeeded(shop).map(rupees), 'disjunction')
   const note = shop.live ? 'So far' : !shop.complete ? 'Plus charges they didn’t give' : extra ? `Plus ${extra} if needed` : 'Everything included'
   return [el('div', { className: shop.total > before ? 'meter jump' : 'meter' }, el('strong', {}, figure, ...(won ? [ring()] : [])),
-    el('small', { textContent: first && first !== shop.total ? `${note}. First said ${rupees(first)}` : note }))]
+    ...(sum ? [el('small', { className: 'sum', textContent: sum })] : []), el('small', { textContent: note }))]
 }
 
 /** Run a figure up to its new value, as a meter does. */
