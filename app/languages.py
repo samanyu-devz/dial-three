@@ -17,6 +17,7 @@ class Speech:
     style: str  # how the models are told to write it
     caller: str  # our voice
     shopkeepers: tuple[str, str, str]  # the AI shopkeepers' voices
+    figures: str  # how the AI shopkeepers are told to say numbers
     knows_pauses: bool  # whether Smart Turn was trained on it, and can tell a finished sentence from a pause
 
     # Said word for word. Every question must end in "?", or the call takes our line for left hanging.
@@ -48,6 +49,7 @@ SPEECH = {
         style="Hindi in Devanagari",
         caller="aparna_hi_customer",
         shopkeepers=("mani_hi_conversational", "tarun_hi_conversational", "shubh_hi_customer"),
+        figures="the way a shopkeeper would, in words",
         knows_pauses=True,
         opening="नमस्ते जी, मैं एक ग्राहक की AI असिस्टेंट बोल रही हूँ, और ये कॉल रिकॉर्ड हो रही है।",
         closing="बहुत शुक्रिया जी, मैं उनको बता देती हूँ। नमस्ते!",
@@ -72,6 +74,7 @@ SPEECH = {
         "English letters",
         caller="nila_ta_customer",
         shopkeepers=("arun_ta_customer", "ilango_ta_customer", "gokul_ta_narration"),
+        figures="in digits, never in words",  # in words, it said ninety for 900
         knows_pauses=False,
         opening="வணக்கம்ங்க, நான் ஒரு கஸ்டமரோட AI assistant பேசுறேன், இந்த call record ஆகுது.",
         closing="ரொம்ப நன்றிங்க, நான் அவங்க கிட்ட சொல்லிடுறேன். வணக்கம்!",

@@ -29,7 +29,7 @@ def gas_from(board, shop, quote="गैस का अलग से", own_words="
 def test_every_line_is_in_its_own_language(language):
     others = [letters for other, letters in LETTERS.items() if other != language]
     for name, line in asdict(SPEECH[language]).items():
-        if name in ("style", "caller", "shopkeepers", "knows_pauses"):
+        if name in ("style", "caller", "shopkeepers", "figures", "knows_pauses"):
             continue
         assert LETTERS[language].search(line), f"{name} isn't in {language}"
         assert not any(letters.search(line) for letters in others), f"{name} has words of another language"
@@ -54,6 +54,12 @@ def test_a_tamil_shop_is_asked_everything_in_tamil(board):
         board.hear("B", "750 rupees, gas is extra, tomorrow", "750 ரூபாய், gas தனி, நாளைக்கு")
         board.record("B", name, "", "750 rupees, gas is extra, tomorrow", amount)
     assert not LETTERS[TAMIL].search(prompts.caller(board, "A", [])), "and the Hindi shop still hears Hindi"
+
+
+def test_a_tamil_ai_shopkeeper_writes_its_figures_in_digits():
+    """Told to use words, it said ninety for 900 on the live site, and corrected us with ninety again."""
+    assert "numbers in digits" in prompts.practice_shop("- Price: 900 rupees.", TAMIL)
+    assert "numbers in digits" not in prompts.practice_shop("- Price: 900 rupees.", HINDI)
 
 
 def test_a_charge_from_a_hindi_call_is_asked_about_in_tamil(board):
