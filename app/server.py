@@ -4,6 +4,7 @@ Everything about a request is held in memory and thrown away an hour after it is
 """
 
 import asyncio
+import gc
 import io
 import json
 import os
@@ -133,11 +134,15 @@ class Session:
         room = f"shop-{secrets.token_hex(8)}"
         seat.practice = practice
         seat.call = Call(self.board, seat.name, room, self.touch)
+        runner = WorkerRunner(handle_sigint=False)
         await seat.call.start(runner)
         if practice:
             n, language = self.seats.index(seat), self.board.shops[seat.name].language
             facts, voice = planner.practice_facts(self.plan, n), SPEECH[language].shopkeepers[n]
             await PracticeShop(room, facts, voice, language).start(runner)
+        line = asyncio.create_task(_run(runner, seat.call))
+        lines.add(line)
+        line.add_done_callback(lines.discard)
         self.touch()
         return room
 
@@ -149,8 +154,17 @@ class Session:
                 await seat.call.hang_up()
 
 
+async def _run(runner: WorkerRunner, call: Call) -> None:
+    """A runner never forgets a finished call, models and all, so each call has its own and is let go afterwards."""
+    await runner.run()
+    del runner
+    call.release()
+    await asyncio.sleep(1)  # the call's last jobs notice within half a second that it is over
+    gc.collect()  # Python can't see how big the models are, so it is in no hurry
+
+
 sessions: dict[str, Session] = {}
-runner: WorkerRunner
+lines: set[asyncio.Task] = set()  # the calls now running
 
 
 async def _forget_old_sessions() -> None:
@@ -162,16 +176,15 @@ async def _forget_old_sessions() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global runner
     if missing := [key for key in KEYS if not os.getenv(key)]:
         raise RuntimeError(f"Fill these in in the .env file, then start again: {', '.join(missing)}")
-    runner = WorkerRunner(handle_sigint=False)
-    jobs = [asyncio.create_task(runner.run(auto_end=False)), asyncio.create_task(_forget_old_sessions())]
+    forgetting = asyncio.create_task(_forget_old_sessions())
     yield
     for session in list(sessions.values()):
         await session.close()
-    await runner.cancel()
-    jobs[1].cancel()
+    jobs = [forgetting, *lines]
+    for job in jobs:
+        job.cancel()
     await asyncio.gather(*jobs, return_exceptions=True)
 
 

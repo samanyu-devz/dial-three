@@ -289,7 +289,7 @@ class Call:
         self._jobs: set[asyncio.Task] = set()
         self._closing = self._prompted = self._hanging = self._stuck = False
         self._holds = self._stalled = 0
-        self.voice = Voice(
+        self.voice: Voice | None = Voice(
             room, "caller", self.speech.caller, TALKER, self._instructions, self.language, speaks_first=True
         )
         self._listen()
@@ -320,7 +320,14 @@ class Call:
 
     async def hang_up(self) -> None:
         self._over()
-        await self.voice.worker.cancel()
+        if self.voice:
+            await self.voice.worker.cancel()
+
+    def release(self) -> None:
+        """Let go of the models and the audio pipeline. What was said, and the sound of it, stay."""
+        if not self.ended:  # the pipeline died without a word, and would hold its line for ever
+            self._over()
+        self.voice = None
 
     def _listen(self) -> None:
         voice = self.voice

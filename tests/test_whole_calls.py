@@ -1,15 +1,16 @@
 """Whole calls through the real pipelines, against the stand-in for Sarvam and LiveKit. Speech is sped up."""
 
 import asyncio
+import weakref
 
 import pytest
 from pipecat.workers.runner import WorkerRunner
 
-from app import call, prompts
+from app import call, prompts, server
 from app.board import Board, Question
 from app.languages import HINDI, SPEECH
 from tests import practice, stand_in
-from tests.scripted import IN_ENGLISH, IN_TAMIL
+from tests.scripted import IN_ENGLISH, IN_TAMIL, PLAN
 from tests.stand_in import ASKS, MEANING, Person, faults
 
 PRICE, WHEN, BRAND = "600 रुपये लगेंगे।", "कल सुबह हो जाएगा।", "कौन सी कंपनी का है?"
@@ -188,3 +189,24 @@ def test_two_live_calls_share_what_they_learn(number):
     for result in (first, second):
         assert result["price_right"] and result["extra_right"] and not result["invented"] and result["delays"]
     assert second["crossed"] and not first["crossed"]
+
+
+def test_a_finished_call_is_forgotten_but_can_still_be_read_and_heard():
+    """Each holds about 40 MB of models and audio, and a small host was full after eight requests."""
+
+    async def run():
+        async with stand_in.running(), server.lifespan(server.app):
+            session = server.Session("1.5 ton AC service", PLAN, ["A", "B", "C"], [HINDI] * 3)
+            server.sessions[session.id] = session
+            seat = session.seats[0]
+            await session.answer(seat, practice=True)
+            pipeline = weakref.ref(seat.call.voice.worker)
+            for _ in range(200):
+                if pipeline() is None:
+                    break
+                await asyncio.sleep(0.2)
+            assert seat.call.ended and pipeline() is None
+            assert session.view()["shops"][0]["state"] == "done"
+            assert len(seat.call.clips) == len(session.board.shops["A"].heard) > 0
+
+    asyncio.run(run())
