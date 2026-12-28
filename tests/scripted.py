@@ -24,6 +24,7 @@ FAKE_KEYS = {
     "LIVEKIT_API_KEY": "test",
     "LIVEKIT_API_SECRET": "s" * 32,
     "REQUESTS_PER_DAY": "1000",  # nothing here spends credits
+    "REQUESTS_PER_VISITOR": "1000",
 }
 
 PLAN = {

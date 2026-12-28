@@ -128,7 +128,7 @@ The `web` folder must also work as plain files with no server: `/#recording` pla
 
 - Pipecat is pinned to 1.19.0 and its API changes quickly. Check names in `.venv/Lib/site-packages/pipecat`, not from memory.
 - At the pay-as-you-go tier Sarvam lists 60 requests a minute for its two 105B models, and 50 for `gemma4`. The docs don't say whether the two share it, so `MAX_LIVE_CALLS` assumes they do. A Hindi call makes about 12 requests a minute and a Tamil one about 17, so it allows one session of three calls at a time. Leave a minute between two big live test runs, or refused requests look like wrong answers.
-- Hosts put the visitor's address in `X-Real-IP` (Railway) or `X-Forwarded-For`. If neither arrives, every visitor counts as one and shares a quarter of `REQUESTS_PER_DAY`.
+- Hosts put the visitor's address in `X-Real-IP` (Railway) or `X-Forwarded-For`. If neither arrives, every visitor counts as one and shares `REQUESTS_PER_VISITOR`. The counts are in memory, so a restart clears them.
 - Cloudflare quick tunnels don't carry server-sent events. Open the customer page on localhost and set `PUBLIC_URL` to the tunnel for phones.
 - Uvicorn waits for open requests before it shuts down, and the customer page's event stream never ends. Without `--timeout-graceful-shutdown` no call is hung up. Railway also kills the old copy at once unless `drainingSeconds` is set. It ignores `railway.json` for new projects, so that (15), the Singapore region, the `/` health check and the watch paths (only the app's own files redeploy it) are set on the service itself: see `railway environment config`.
-- Optional settings: `PUBLIC_URL`, `LOG_LEVEL`, `REQUESTS_PER_DAY`.
+- Optional settings: `PUBLIC_URL`, `LOG_LEVEL`, `REQUESTS_PER_DAY`, `REQUESTS_PER_VISITOR`.

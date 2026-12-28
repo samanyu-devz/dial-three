@@ -108,6 +108,6 @@ Recordings and transcripts are held in memory only and dropped an hour after the
 
 ## Limits
 
-Hindi and Tamil, both with English mixed in. Calls go through a browser link, not a phone number. The demo allows three live calls at once and 30 requests a day (`REQUESTS_PER_DAY`), at most a quarter of them from one visitor.
+Hindi and Tamil, both with English mixed in. Calls go through a browser link, not a phone number. The demo allows three live calls at once and 30 requests a day (`REQUESTS_PER_DAY`), at most 5 of them from one visitor (`REQUESTS_PER_VISITOR`).
 
 Built for the Sarvam Year-End Hackathon 2026.

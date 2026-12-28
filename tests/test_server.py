@@ -1,5 +1,8 @@
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 
 import pytest
@@ -18,7 +21,7 @@ def client(monkeypatch):
         monkeypatch.setenv(name, value)
     scripted.install(monkeypatch.setattr)
     monkeypatch.setattr(scripted.ScriptedCall, "pause", 0.02)
-    monkeypatch.setattr(server, "requests_allowed", server.Allowance(12))
+    monkeypatch.setattr(server, "requests_allowed", server.Allowance(12, 3))
     with TestClient(server.app) as client:
         yield client
     assert not server.sessions
@@ -147,8 +150,16 @@ def test_bad_requests_are_turned_away(client, monkeypatch):
     assert client.post("/api/voice-note", content=b"x", headers={"content-type": "text/html"}).status_code == 415
     big = b"x" * (server.MAX_AUDIO_BYTES + 1)
     assert client.post("/api/voice-note", content=big, headers={"content-type": "audio/webm"}).status_code == 413
-    assert [send() for _ in range(4)] == [201, 201, 201, 429], "a quarter of the day's limit each"
+    assert [send() for _ in range(4)] == [201, 201, 201, 429], "three each"
     assert [send(f"5.6.7.{n}") for n in range(10)] == [201] * 9 + [429]
+
+
+def test_a_visitor_gets_five_requests_a_day_unless_told_otherwise():
+    code = "from app import server; print(server.requests_allowed._each, server.requests_allowed._limit)"
+    bare = {name: value for name, value in os.environ.items() if not name.startswith("REQUESTS_PER_")}
+    for extra, says in (({}, "5 30"), ({"REQUESTS_PER_VISITOR": "9"}, "9 30")):
+        ran = subprocess.run([sys.executable, "-c", code], env=bare | extra, capture_output=True, text=True, check=True)
+        assert ran.stdout.split("\n")[-2] == says
 
 
 def test_calls_stop_and_everything_goes_when_a_request_expires(client, monkeypatch):

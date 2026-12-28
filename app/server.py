@@ -46,10 +46,10 @@ AUDIO_TYPES = {"audio/webm", "audio/mp4", "audio/ogg", "audio/wav"}
 
 
 class Allowance:
-    """Caps how often strangers can spend our credits in a day: all of them together, and a quarter of that each."""
+    """Caps how often strangers can spend our credits in a day: all of them together, and each one."""
 
-    def __init__(self, limit: int):
-        self._limit, self._used = limit, deque()
+    def __init__(self, limit: int, each: int):
+        self._limit, self._each, self._used = limit, each, deque()
 
     def spend(self, request: Request) -> None:
         # Behind a host's proxy, only this header says who the visitor is.
@@ -58,14 +58,15 @@ class Allowance:
             self._used.popleft()
         if len(self._used) >= self._limit:
             raise HTTPException(429, "Today's limit for this demo has been reached. Try again tomorrow.")
-        if sum(who == visitor for _, who in self._used) >= self._limit / 4:
+        if sum(who == visitor for _, who in self._used) >= self._each:
             raise HTTPException(429, "You've used your share of today's demo calls. Try again tomorrow.")
         self._used.append((time.time(), visitor))
 
 
 REQUESTS_PER_DAY = int(os.getenv("REQUESTS_PER_DAY", "30"))
-requests_allowed = Allowance(REQUESTS_PER_DAY)
-voice_notes_allowed = Allowance(REQUESTS_PER_DAY * 2)
+REQUESTS_PER_VISITOR = int(os.getenv("REQUESTS_PER_VISITOR", "5"))
+requests_allowed = Allowance(REQUESTS_PER_DAY, REQUESTS_PER_VISITOR)
+voice_notes_allowed = Allowance(REQUESTS_PER_DAY * 2, REQUESTS_PER_VISITOR * 2)
 
 
 @dataclass
