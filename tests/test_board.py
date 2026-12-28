@@ -316,3 +316,17 @@ def test_checking_can_be_free_but_not_after_they_named_a_price(board):
 )
 def test_whether_they_said_nothing_else_is_charged(said, expected):
     assert nothing_else(said) == expected
+
+
+def test_a_total_said_back_is_not_a_new_price(board):
+    """1100 and 300 extra, then "1400 in all", once made the bill 1700 on the live site."""
+    board.hear("A", "1100 लगेंगे और गैस का 300 अलग से")
+    board.record("A", "price", "", "1100 लगेंगे", 1100)
+    gas, _ = board.add_question("A", "Gas", "गैस?", "गैस का 300 अलग से")
+    board.record("A", gas.id, "", "गैस का 300 अलग से", 300)
+    board.hear("A", "नहीं, कुल 1400 होंगे")
+    board.record("A", "price", "", "कुल 1400 होंगे", 1400)
+    assert board.total("A")[0] == 1400
+    board.hear("A", "नहीं, सर्विस के 1200")
+    board.record("A", "price", "", "सर्विस के 1200", 1200)
+    assert board.total("A")[0] == 1500, "a real correction still counts"

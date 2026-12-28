@@ -94,6 +94,7 @@ All of this was seen in live tests, and `_apply` and the prompts are written aro
 - `record` raises `Rejected` unless the quote matches something that shop said and the amount was spoken in that same turn. Never loosen this to make a test or demo pass.
 - `pending` lists the price first, then whatever a shop brought up, then the rest, and the talker asks in that order. That is why a new charge is the next thing the other shops are asked.
 - `Question.kind` sets the arithmetic: `price` is the base, `extra` adds rupees or a percentage of the whole bill, and `maybe`, `when` and `info` never change the total.
+- A new price equal to the full bill so far is the total said back, so `record` keeps the old one, or its extras are added twice.
 - `maybe` is charged only if something turns out to be needed. That depends on the job and not on the shop, so once one shop says "अगर" the question is a `maybe` for all of them. `in_case` says who would be best if it is needed.
 - `best` puts being in time first (`within`, days from today, None for no rush), then the lowest total. `days` reads dates and days from the shop's words, and a plain "हाँ" takes the day we asked about.
 - An extra with no known cost keeps its question open and stops the shop being picked. "Won't say" is a normal, final answer.

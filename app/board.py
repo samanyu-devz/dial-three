@@ -313,6 +313,8 @@ class Board:
         answer, before = Answer(value, quote, turn, amount, refused, percent), self.shops[shop].answers.get(question_id)
         if before and amount is not None and before.amount == amount:
             answer = before  # said again, mostly in fewer words
+        elif before and question.kind == "price" and amount == self.total(shop)[0]:
+            answer = before  # the full bill said back. As the price, its extras would be added twice
         if question.kind == "when" and not refused:
             spoken = set(tokens(said))  # the reader may reword its quote
             named = days(" ".join(part for part in quote.split() if spoken.issuperset(tokens(part))))
