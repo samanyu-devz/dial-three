@@ -345,7 +345,9 @@ async def answer_call(link: str) -> dict:
 
 @app.post("/api/shops/{link}/decline", status_code=204)
 async def decline_call(link: str) -> None:
-    await _skip(*_shop(link))
+    session, seat = _shop(link)
+    if not seat.call:  # or the same link, open on a second phone, would cut off whoever answered
+        await _skip(session, seat)
 
 
 async def _skip(session: Session, seat: Seat) -> None:

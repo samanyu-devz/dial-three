@@ -6,7 +6,7 @@ Many local shops in India don't publish prices, so finding one means phoning sev
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too, each in its own language. You compare full prices, not opening prices.
 
-> Status, 26 December 2026: in ten test calls with AI shopkeepers, every price and extra charge came out right and no figure was invented. Replies take about 1.4 seconds. In the first call with a person, all their Hindi was understood. It also showed that the cheapest shop isn't always the best one, and that some charges depend on what turns out to be broken, so both are handled now. All of that was in Hindi. Tamil was first tried with real speech the same day, between AIs: in two Tamil calls and three Hindi ones, every price and charge in the table matched the transcript, and Tamil replies took about 1.6 seconds. No one who speaks Tamil has checked its lines yet.
+> Status, 28 December 2026: it works in Hindi and Tamil. In the scored test calls between AIs on 26 December, every price and extra charge in the table matched what was said, and no figure was invented. Replies took about 1.4 seconds in Hindi and 1.6 in Tamil. On 27 December someone who had never seen it used it, with AI shopkeepers. They got to a full price with a little help, then asked how each total adds up, so every bill now shows that. No one who speaks Tamil has checked its lines yet.
 
 ## What you see
 
@@ -14,7 +14,7 @@ The part that needs three calls at once: when one shop mentions a charge you did
 2. Each shop answers through a link opened on a phone. AI shopkeepers can answer too, and are always labelled.
 3. Answers appear as they are spoken, with English under anything said in Tamil. Tap one to hear the shop say it.
 4. If a shop asks something you didn't mention, the question comes to your screen and your answer goes back into the call.
-5. The pick is the lowest full bill among the shops that can do it in time. The app works out how soon you need it: a broken fan can't wait, a routine service can. If it guesses wrong, change it under "When".
+5. Under each full bill you see how it adds up, such as ₹600 + ₹50 cake box. The pick is the lowest full bill among the shops that can do it in time. The app works out how soon you need it: a broken fan can't wait, a routine service can. If it guesses wrong, change it under "When".
 6. A charge that applies only if something turns out to be needed ("अगर कॉइल बदलनी पड़ी तो 2400") stays out of the bill and gets its own row. If it would change the pick, the page says so.
 
 ## Rules the caller follows
@@ -28,7 +28,7 @@ Some rules don't depend on the AI behaving. An answer is stored only if the shop
 | Product | What it does here |
 |---|---|
 | Saaras v4 | Hears every call as it happens, and spoken requests |
-| Sarvam 105B | Writes the questions, holds the conversation, and reads each reply |
+| Sarvam 105B | Writes the questions, holds the conversation, reads each reply, and translates |
 | Sarvam Prism | Decides: is this a request for a shop, must someone look at the problem first, how soon is it needed, and do we already know what a shop is asking |
 | Bulbul v4 Flash | Speaks |
 | Token Factory (Gemma 4) | Plays the AI shopkeepers |
@@ -84,7 +84,9 @@ docker build -t dial-three .
 docker run -p 8000:8000 --env-file .env dial-three
 ```
 
-Any host that keeps one container running will do. It has to be a single process, because live calls are held in its memory. In a test on a laptop, six calls at once used about 1.3 processor cores and 320 MB.
+Any host that keeps one container running will do. It has to be a single process, because live calls are held in its memory. In a test on a laptop, five requests in a row, each with three calls to AI shopkeepers, never took more than about 330 MB.
+
+[`railway.json`](railway.json) sets it up on [Railway](https://railway.com): deploy from this repository, add the four values from `.env.example`, and generate a domain. Updating the live app ends any calls in progress.
 
 `python -m tests.record` saves one session with AI shopkeepers into `web/recording/`. The page plays it at `/#recording`, and the `web` folder works by itself on any plain file host, so there is something to see even when live calls aren't running.
 
@@ -106,6 +108,6 @@ Recordings and transcripts are held in memory only and dropped an hour after the
 
 ## Limits
 
-Hindi and Tamil, both with English mixed in. Calls go through a browser link, not a phone number. The demo allows six live calls at once and 30 requests a day (`REQUESTS_PER_DAY`), at most a quarter of them from one visitor.
+Hindi and Tamil, both with English mixed in. Calls go through a browser link, not a phone number. The demo allows three live calls at once and 30 requests a day (`REQUESTS_PER_DAY`), at most a quarter of them from one visitor.
 
 Built for the Sarvam Year-End Hackathon 2026.

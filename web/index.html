@@ -316,7 +316,7 @@
 
   <footer data-when="start">
     <p>It says it’s an AI, it never bargains or books, and recordings are deleted within an hour.</p>
-    <p>Made with Sarvam: Saaras hears, Mayura translates, Sarvam 105B thinks, Prism decides and Bulbul speaks.</p>
+    <p>Made with Sarvam: Saaras hears, Sarvam 105B thinks and translates, Prism decides and Bulbul speaks.</p>
   </footer>
 </div>
 
@@ -583,7 +583,7 @@ function draw() {
 
   const news = []
   const order = ['price', 'extra', 'maybe', 'when', 'info']
-  const rows = questions.toSorted((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || !a.raised_by - !b.raised_by)
+  const rows = [...questions].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || !a.raised_by - !b.raised_by)
   for (const [place, question] of rows.entries()) {
     const raised = question.raised_by
     const from = shops.findIndex((shop) => shop.name === raised)

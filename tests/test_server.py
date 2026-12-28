@@ -125,6 +125,17 @@ def test_a_shop_can_decline_or_be_skipped(client):
     assert client.post(f"/api/shops/{shops[0]['link']}/answer").status_code == 409
 
 
+def test_declining_on_another_phone_leaves_an_answered_call_alone(client, monkeypatch):
+    monkeypatch.setattr(scripted.ScriptedCall, "pause", 5)
+    url = start(client)
+    link = state(url)["shops"][0]["link"]
+    client.post(f"/api/shops/{link}/answer")
+    assert client.post(f"/api/shops/{link}/decline").status_code == 204
+    assert server.sessions[url.split("/")[-1]].seats[0].call.ended is None
+    assert client.post(f"{url}/shops/0/skip").status_code == 204, "the customer can still end it"
+    assert server.sessions[url.split("/")[-1]].seats[0].call.ended
+
+
 def test_bad_requests_are_turned_away(client, monkeypatch):
     def send(visitor="1.2.3.4", **change):
         body = {"text": "1.5 ton AC service", "shops": NAMES} | change

@@ -127,13 +127,17 @@ $('answer').onclick = async () => {
     const mic = await navigator.mediaDevices.getUserMedia({ audio: true })
     mic.getTracks().forEach((track) => track.stop())
   } catch {
-    $('problem').textContent = 'The microphone is blocked. Allow it for this page in your browser, then answer again.'
+    $('problem').textContent = 'The microphone is blocked. Allow it for this page, reload, and answer again. If that doesn’t help, open this link in Chrome or Safari.'
     answering(false)
     return
   }
   try {
     const answer = await fetch(`${api}/answer`, { method: 'POST' })
     const pass = await answer.json()
+    if (answer.status === 503) { // every line is busy, but this link still works
+      $('problem').textContent = pass.detail
+      return answering(false)
+    }
     if (!answer.ok) throw new Error(pass.detail)
     await join(pass)
   } catch (error) {

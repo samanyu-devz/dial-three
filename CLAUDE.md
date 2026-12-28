@@ -25,7 +25,7 @@ uvx ruff check && uvx ruff format
 
 ## How a request flows
 
-`planner.plan` turns the typed text into questions (Prism decides what kind of request it is, then `sarvam-105b` writes), and `make_board` puts them on one `Board`. A `Session` in `server.py` owns that board and three `Seat`s, each with a private link. Nothing dials out: a `Call` starts when someone opens the link and answers, or when an AI `PracticeShop` takes the seat. All calls are Pipecat workers on one shared `WorkerRunner` in the web server's process, each in its own LiveKit room. State lives in memory only, so this can't run as several processes or on serverless hosting.
+`planner.plan` turns the typed text into questions (Prism decides what kind of request it is, then `sarvam-105b` writes), and `make_board` puts them on one `Board`. A `Session` in `server.py` owns that board and three `Seat`s, each with a private link. Nothing dials out: a `Call` starts when someone opens the link and answers, or when an AI `PracticeShop` takes the seat. All calls run in the web server's process, each in its own LiveKit room and on its own Pipecat `WorkerRunner`. A runner never forgets a finished worker, and each holds about 22 MB of models, so with a shared one a 1 GB host was full after about eight requests. `_run` in `server.py` lets go of a call's `voice` when it ends, so nothing may use `call.voice` after that. State lives in memory only, so this can't run as several processes or on serverless hosting.
 
 ## Two models per reply
 
@@ -129,4 +129,5 @@ The `web` folder must also work as plain files with no server: `/#recording` pla
 - At the pay-as-you-go tier Sarvam lists 60 requests a minute for its two 105B models, and 50 for `gemma4`. The docs don't say whether the two share it, so `MAX_LIVE_CALLS` assumes they do. A Hindi call makes about 12 requests a minute and a Tamil one about 17, so it allows one session of three calls at a time. Leave a minute between two big live test runs, or refused requests look like wrong answers.
 - Hosts put the visitor's address in `X-Real-IP` (Railway) or `X-Forwarded-For`. If neither arrives, every visitor counts as one and shares a quarter of `REQUESTS_PER_DAY`.
 - Cloudflare quick tunnels don't carry server-sent events. Open the customer page on localhost and set `PUBLIC_URL` to the tunnel for phones.
+- Uvicorn waits for open requests before it shuts down, and the customer page's event stream never ends. Without `--timeout-graceful-shutdown` no call is hung up. Railway also kills the old copy at once unless `drainingSeconds` is set, which `railway.json` does. It redeploys only when the app's own files change.
 - Optional settings: `PUBLIC_URL`, `LOG_LEVEL`, `REQUESTS_PER_DAY`.
