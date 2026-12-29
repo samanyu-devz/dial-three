@@ -30,6 +30,9 @@ class Speech:
     look_first: str
     other: str
     how_much_that: str
+    guarantee: str
+    today: str  # once, to a shop that takes longer
+    sooner: str  # the same if the customer named a day
 
     # {} is what a charge is called: in Hindi for a Hindi call, in English for any other.
     charge: str  # neutral, so it doesn't invite one
@@ -58,9 +61,12 @@ SPEECH = {
         hold="बस एक मिनट जी, मैं पूछ रही हूँ।",
         again="माफ़ कीजिए, एक बार फिर बताइए।",
         look_first="चेक करने का कितना लगेगा?",
-        other="इसके अलावा और कोई चार्ज तो नहीं लगेगा?",
+        other="और कोई चार्ज तो नहीं लगेगा?",
         how_much_that="उसका कितना लगेगा?",
-        charge="{} इसी में शामिल है, या उसका अलग से लगेगा?",
+        guarantee="काम की गारंटी कितनी मिलेगी?",
+        today="आज ही हो सकता है क्या?",
+        sooner="इससे जल्दी कब तक हो सकता है?",
+        charge="{} इसी में है, या अलग से लगेगा?",
         part="अगर {} की ज़रूरत पड़ी, तो उसका कितना लगेगा?",
         and_part="और {} का कितना लगेगा?",
         how_much="{} का कितना लगेगा?",
@@ -85,6 +91,9 @@ SPEECH = {
         look_first="Check பண்றதுக்கு எவ்வளவு ஆகும்?",
         other="இதை தவிர வேற ஏதாவது charge இருக்கா?",
         how_much_that="அதுக்கு எவ்வளவு ஆகும்?",
+        guarantee="Work-க்கு guarantee எவ்வளவு கிடைக்கும்?",
+        today="இன்னைக்கே முடியுமா?",
+        sooner="இன்னும் சீக்கிரமா எப்போ முடியும்?",
         charge="{} இதுலயே வந்துடுமா, இல்ல அதுக்கு தனியா ஆகுமா?",
         part="ஒருவேளை {} தேவைப்பட்டா, அதுக்கு எவ்வளவு ஆகும்?",
         and_part="அப்புறம் {} எவ்வளவு ஆகும்?",

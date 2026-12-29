@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from app import planner, prompts, sarvam
-from app.board import days
+from app.board import Question, days
 from app.languages import HINDI, SPEECH
 from tests.scripted import IN_TAMIL, PLAN
 
@@ -66,6 +66,7 @@ def test_a_repair_nobody_has_looked_at_yet(prism, model):
         ("Condenser", "maybe"),
         ("Coil", "maybe"),
         ("When", "when"),
+        ("Guarantee", "info"),
         ("Other charges", "extra"),
     ]
     assert board.questions["price"].ask == SPEECH[HINDI].look_first and board.within == 1
@@ -161,3 +162,21 @@ def test_a_line_handed_back_as_it_was_is_sent_again(monkeypatch, first, second):
     else:
         with pytest.raises(sarvam.SarvamError):
             asyncio.run(sarvam.translate(["Gas தனி."], "ta-IN"))
+
+
+@pytest.mark.parametrize("job, asks, columns", [("clear", [], 1), ("supply", [], 0), ("clear", ["वारंटी मिलेगी?"], 1)])
+def test_every_repair_is_asked_about_its_guarantee_once(prism, model, job, asks, columns):
+    prism["job"] = job
+    also = [{"label": "Warranty", "ask": ask} for ask in asks]
+    model += [json.dumps(PLAN | {"questions": also}), json.dumps(IN_TAMIL)]
+    languages = [HINDI, "ta-IN"]
+    board = planner.make_board(asyncio.run(planner.plan("AC service", languages)), ["A", "B"], languages)
+    assert sum(q.kind == "info" for q in board.questions.values()) == columns
+    if job == "clear" and not asks:
+        assert prompts.ask_of(board, "B", board.questions["guarantee"]) == SPEECH["ta-IN"].guarantee
+
+
+def test_a_guarantee_in_days_is_not_a_delivery_time():
+    when = Question("when", "When", "कब तक हो जाएगा?", "when")
+    assert not prompts.just_told(when, SPEECH[HINDI].guarantee, "30 दिन की गारंटी है")
+    assert not prompts.just_asked(when, "How long is the guarantee on the work?")

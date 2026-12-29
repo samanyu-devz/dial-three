@@ -445,6 +445,9 @@ class Call:
             self.clips.append(clip)
             self._unread.append(reply)
             was_open = self.board.pending(self.shop)
+            column = self.board.shops[self.shop]
+            when = next((q.id for q in self.board.questions.values() if q.kind == "when"), None)
+            column.pushed |= when in column.answers and prompts.asked_for_sooner(asked)
             try:
                 found = await self._ask_reader("\n".join(self._unread), asked)
             except SarvamError:
@@ -561,7 +564,9 @@ class Call:
             return depends(item["quote"]) or (status == "only_if_needed" and depends(reply))
 
         # One figure settles one thing, or it would be in the bill twice. So do the words that bring up a charge.
-        figures, brought_up, named_a_charge = set(), [], False
+        figures, brought_up, named_a_charge, unasked = set(), [], False, False
+        last_question = prompts.last_sentence(asked)
+        asked_about = subject(last_question)
         for item in found["new_conditions"]:
             if (frozenset(tokens(item["quote"])), item["amount"] or None) in repeats:
                 continue
@@ -583,13 +588,13 @@ class Call:
                 figures.add(amount)
                 brought_up.append(subject(item["quote"]))
                 named_a_charge |= question.kind != "info"
+                about_it = subject(f"{question.label} {question.spoken}") & asked_about
+                unasked |= question.kind == "extra" and amount != 0 and not about_it
 
         # What is still open comes first, so the cost of an extra can't replace the price they gave earlier.
         still_open = [q.id for q in self.board.pending(self.shop)]
         place = {name: n for n, name in enumerate(still_open)} | {"other": len(still_open) + 1}
         asked_if_that_is_all = any(q.id == "other" for q in prompts.listed(self.board, asked))
-        last_question = prompts.last_sentence(asked)
-        asked_about = subject(last_question)
         for answer in sorted(found["answers"], key=lambda a: place.get(a["question_id"], len(still_open))):
             name, status, amount = answer["question_id"], answer["status"], _rupees(answer["status"], answer["amount"])
             question, about = self.board.questions[name], subject(answer["quote"])
@@ -603,8 +608,8 @@ class Call:
             named = subject(f"{question.label} {question.spoken}") & (about | asked_about)
             if amount == 0 and not named and (question.raised_by or asked_if_that_is_all):
                 name = "other"  # "nothing more" doesn't make a charge free that neither side has just named
-            if name == "other" and (named_a_charge or not asked_if_that_is_all or price_again(amount)):
-                continue  # "anything else?" is still to be asked
+            if name == "other" and (not asked_if_that_is_all or price_again(amount) or (named_a_charge and not amount)):
+                continue  # the charges they named have rows of their own
             refused = status == "refused" and not amount  # a figure is not a refusal
             if name == "price" and amount == 0 and question.label == "Price":
                 continue  # checking what is wrong can be free, but not the job itself
@@ -615,13 +620,22 @@ class Call:
                 and not prompts.just_asked(question, asked)
             ):
                 continue  # "मैं इलेक्ट्रीशियन भेजता हूँ" doesn't say when
+            if question.kind == "when" and prompts.GUARANTEE.search(f"{answer['quote']} {last_question}"):
+                continue  # "30 दिन" of guarantee
             if question.kind == "extra" and only_if_needed(answer, status):
                 ask = prompts.part_question(question.spoken)
                 self._try(self.board.add_question, question.label, ask, answer["quote"], "maybe")
             if self._try(self.board.record, name, answer["value"], answer["quote"], amount, refused, last_question):
                 if question.kind not in ("when", "info"):
                     figures.add(amount)
-                named_a_charge |= question.kind in ("extra", "maybe")
+                named_a_charge |= question.kind in ("extra", "maybe") and amount != 0
+                unasked |= question.kind == "extra" and name != "other" and amount != 0 and not named
+        # Whoever is asked what else there is, or brings it up by themselves, names it all in one go. Asked again, they
+        # only get annoyed.
+        if (unasked or (named_a_charge and asked_if_that_is_all)) and "other" in {
+            q.id for q in self.board.pending(self.shop)
+        }:
+            self._try(self.board.record, "other", "Named above", reply, 0)
 
     def _try(self, write: Callable, *args):
         try:

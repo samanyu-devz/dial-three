@@ -71,7 +71,9 @@ def test_three_calls_fill_one_table(client, language):
     assert (second["total"], second["complete"]) == (750, True)
     assert third["cells"]["gas_refill"]["state"] == "wont_say" and not third["complete"]
     assert (first["total"], first["late"]) == (3100, 0), "the pipe is only for if it's needed"
-    assert third["late"] == 1 and done["within"] == 1
+    when = third["cells"]["when"]
+    assert (when["value"], when["was"]) == ("Tomorrow evening", "In two days"), "it was asked whether it can be sooner"
+    assert third["late"] == 0 and done["within"] == 1
     assert done["best"] == NAMES[1] and done["in_case"]["pipe"] == {"best": NAMES[1], "total": 1100}
 
     assert [shop["language"] for shop in done["shops"]] == [HINDI, language, HINDI]

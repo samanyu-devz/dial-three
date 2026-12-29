@@ -11,12 +11,12 @@ from app.sarvam import ask_json, decide
 OTHER = Question("other", "Other charges", SPEECH[HINDI].other, "extra")
 
 # How the AI shopkeepers differ: their price and extra against the typical ones, how much of the typical extra is
-# already in the price, when it can be done, who brings the extra up, and their price for a part. The second sounds
-# dearest, but its full bill is nearly always the lowest.
+# already in the price, when it can be done, who brings the extra up, their price for a part, and their guarantee. The
+# second sounds dearest, but its full bill is nearly always the lowest.
 PRACTICE = [
-    (1.0, 1.0, 0, "tomorrow", True, 1.0),
-    (1.0, 0, 0.5, "this evening", False, 1.2),
-    (0.9, 1.4, 0, "in two days", False, 0.8),
+    (1.0, 1.0, 0, "tomorrow, not sooner", True, 1.0, "30 days"),
+    (1.0, 0, 0.5, "this evening", False, 1.2, "3 months"),
+    (0.9, 1.4, 0, "in two days, or tomorrow evening if they ask for it sooner", False, 0.8, "none"),
 ]
 
 TURNED_AWAY = {
@@ -65,7 +65,8 @@ async def plan(text: str, languages: Iterable[str] = ()) -> dict:
         for language in set(languages) - {HINDI}
     }
     return found | {
-        "details": details, "parts": parts, "look_first": look_first, "within": within, "wording": wording
+        "details": details, "parts": parts, "look_first": look_first, "within": within, "wording": wording,
+        "guarantee": decided["job"] != "supply" and not prompts.GUARANTEE.search(also),
     }  # fmt: skip
 
 
@@ -78,26 +79,36 @@ def make_board(plan: dict, shops: list[str], languages: Iterable[str] = ()) -> B
         questions.append(Question(f"part{n}", part["label"], ask, "maybe", spoken=part["spoken"]))
     questions.append(Question("when", "When", _question(plan["when_ask"]), "when"))
     questions += [Question("also", item["label"], _question(item["ask"])) for item in plan["questions"][:1]]
+    if plan.get("guarantee"):
+        questions.append(Question("guarantee", "Guarantee", SPEECH[HINDI].guarantee))
     board = Board(plan["request"], plan["details"], [*questions, OTHER], shops, plan["within"])
     for shop, language in zip(shops, languages):
         board.shops[shop].language = language
     for language, lines in plan["wording"].items():
         board.wording[language] = {name: _question(line) for name, line in lines.items() if line and name != "request"}
         board.wording[language] |= {"request": lines["request"], "other": SPEECH[language].other}
+        board.wording[language]["guarantee"] = SPEECH[language].guarantee
         if plan["look_first"]:
             board.wording[language]["price"] = SPEECH[language].look_first
     return board
 
 
 def practice_facts(plan: dict, seat: int) -> str:
-    price, extra, inside, when, brings_it_up, part = PRACTICE[seat]
+    price, extra, inside, when, brings_it_up, part, guarantee = PRACTICE[seat]
     usual = max(plan["typical_price"], 50)
     name, cost = plan["typical_extra"], plan["typical_extra_price"]
     if cost <= 0 or name.strip().lower() in ("", "none"):
         name, cost = "Home delivery", max(usual // 10, 20)
     parts = [(item["label"], _round(max(item["typical_price"], 50) * part)) for item in plan["parts"]]
     return prompts.practice_facts(
-        _round(usual * price + cost * inside), name, _round(cost * extra), when, brings_it_up, parts, _price_label(plan)
+        _round(usual * price + cost * inside),
+        name,
+        _round(cost * extra),
+        when,
+        brings_it_up,
+        parts,
+        _price_label(plan),
+        guarantee if plan.get("guarantee") else "",
     )
 
 

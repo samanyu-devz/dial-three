@@ -79,7 +79,6 @@ SCRIPTS = [
          found([answer("when", "Tomorrow morning", None, "कल सुबह")],
                [condition("Pipe", "पाइप", "₹400", 400, "पाइप बदलना पड़ा तो 400 अलग", "only_if_needed")])),
         (charge_question("GST"), "GST इसी में है।", found([answer("gst", "Included", 0, "GST इसी में है")])),
-        ("और कोई चार्ज तो नहीं लगेगा?", "नहीं जी, बस इतना ही।", found([answer("other", "None", 0, "नहीं जी, बस इतना ही")])),
     ],
     [
         ("सर्विस का कितना लगेगा?", "AC किस कंपनी का है?",
@@ -99,8 +98,9 @@ SCRIPTS = [
         (charge_question("गैस रिफिल"), "वो तो देखकर ही बता पाएँगे।",
          found([answer("gas_refill", "Can't say without looking", None, "वो तो देखकर ही बता पाएँगे", "refused")])),
         ("कल तक हो जाएगा?", "दो दिन लगेंगे।", found([answer("when", "In two days", None, "दो दिन लगेंगे")])),
+        (SPEECH[HINDI].sooner, "चलिए, कल शाम तक कर दूँगा।",
+         found([answer("when", "Tomorrow evening", None, "कल शाम तक कर दूँगा")])),
         (part_question("पाइप"), "पाइप के 500।", found([answer("pipe", "₹500", 500, "पाइप के 500")])),
-        ("और कोई चार्ज तो नहीं लगेगा?", "नहीं जी।", found([answer("other", "None", 0, "नहीं जी")])),
     ],
 ]  # fmt: skip
 # What a shop called in Tamil says: the same as the second shop above. It is read in English, so the quotes are English.
@@ -148,6 +148,9 @@ IN_ENGLISH = {  # every line above, and every part of one that is quoted
     "540 प्लस 18% GST।": "540 plus 18% GST.",
     "वो तो देखकर ही बता पाएँगे।": "We can only tell you once we've seen it.",
     "दो दिन लगेंगे।": "It will take two days.",
+    SPEECH[HINDI].sooner: "How soon can it be done, sooner than this?",
+    "चलिए, कल शाम तक कर दूँगा।": "All right, I will do it by tomorrow evening.",
+    "कल शाम तक कर दूँगा": "I will do it by tomorrow evening",
     "पाइप के 500।": "500 for the pipe.",
     "नहीं जी।": "No.",
     SPEECH[HINDI].closing: "Thank you very much, I will tell them. Goodbye!",

@@ -2,7 +2,20 @@
 
 import re
 
-from app.board import Board, Question, amounts, days, nothing_else, says_no, subject, tokens
+from app.board import (
+    EXTRA,
+    Board,
+    Question,
+    amounts,
+    days,
+    depends,
+    names_an_extra,
+    nothing_else,
+    percents,
+    says_no,
+    subject,
+    tokens,
+)
 from app.languages import HINDI, SPEECH
 
 
@@ -52,9 +65,38 @@ def next_question(board: Board, shop: str) -> str:
     speech, ask = SPEECH[column.language], ask_of(board, shop, question)
     if question.id in column.unclear:
         return f"{speech.again} {ask}"
+    if question.kind == "when" and question.id in column.answers:
+        return earlier_day(board, shop)
     if question.id in column.answers:  # they said it is extra, but not how much
         return speech.how_much.format(_name(board, shop, question)) if question.spoken else speech.how_much_that
     return ask
+
+
+def earlier_day(board: Board, shop: str) -> str:
+    speech = SPEECH[board.shops[shop].language]
+    return speech.sooner if board.named_day else speech.today
+
+
+def asked_for_sooner(asked: str) -> bool:
+    """Whether our last line asked a shop that had named a day for an earlier one, in whatever words."""
+    return "?" in asked and bool(
+        re.search(r"आज|जल्दी|\b(today|soon|sooner|earlier|quicker)\b", last_sentence(asked), re.I)
+    )
+
+
+GUARANTEE = re.compile("गारंटी|गारन्टी|वारंटी|वारन्टी|guarantee|warranty", re.I)
+
+
+def unpriced_extra(reply: str) -> str:
+    """The part of their reply that says something costs extra, if they didn't say how much. Else empty."""
+    parts = re.split(r"[।;!?]|[.,](?!\d)|(?<!\S)(?:और|and)(?!\S)", reply)
+    for n, part in enumerate(parts):
+        extra = EXTRA.search(part)
+        if not extra or says_no(part[: extra.start()] if extra[0].isascii() else part[extra.end() :]):
+            continue
+        if not percents(part) and max(amounts(" . ".join(parts[n:])), default=0) < 10:
+            return part.strip()
+    return ""
 
 
 def _name(board: Board, shop: str, question: Question) -> str:
@@ -66,6 +108,8 @@ def just_told(question: Question, asked: str, reply: str) -> bool:
 
     A wrong guess costs little, as the question is back on the talker's list one reply later.
     """
+    if question.kind == "when" and GUARANTEE.search(reply):
+        return False  # "30 दिन की गारंटी"
     if question.kind == "when":  # unless we asked, "एक मिनट" and "अभी" are only manners of speaking
         named, by_then = days(reply), days(last_sentence(asked))
         heard_us = by_then is not None and not asked.endswith("…")
@@ -74,7 +118,10 @@ def just_told(question: Question, asked: str, reply: str) -> bool:
             return True  # "संडे तक मिल जाएगा?" "हाँ मिल जाएगा"
         return named is not None and (named > 0 or just_asked(question, asked))
     if question.id == "other":
-        return nothing_else(reply) or bool(re.search(ASKED["other"], reply, re.I))  # "और कोई चार्ज नहीं है"
+        if nothing_else(reply) or names_an_extra(reply) or re.search(ASKED["other"], reply, re.I):
+            return True  # "और कोई चार्ज नहीं है", or they bring their charges up by themselves
+        names_one = unpriced_extra(reply) or depends(reply) or max(amounts(reply), default=0) >= 10
+        return bool(names_one and just_asked(question, asked))
     if question.kind == "info":  # "3 महीने की वारंटी है" names what we were about to ask
         same = subject(f"{question.ask} {question.label}") & subject(reply)
         return any(len(word) > 3 and not word.endswith(("गा", "गी", "गे")) for word in same)
@@ -103,6 +150,8 @@ def caller(board: Board, shop: str, talk: list[dict]) -> str:
     def line(q):
         if q.id in column.unclear:
             return f"- {q.label}: you couldn't make out their answer. Ask them to say it once more."
+        if q.kind == "when" and (q.id in column.answers or q in told_a_late_day):
+            return f"- {earlier_day(board, shop)}"
         if q.id in column.answers:
             return f"- {q.label}: they said it is extra but not how much. Ask how much."
         # Said in full again, the talker takes it for the last one.
@@ -110,11 +159,29 @@ def caller(board: Board, shop: str, talk: list[dict]) -> str:
             return f"- {speech.and_part.format(_name(board, shop, q))}"
         return f"- {ask_of(board, shop, q)}"
 
-    open_still = [q for q in board.pending(shop) if not just_told(q, asked, reply)]
-    if reply and not open_still and not column.asks and "?" not in reply:
+    # The board is one reply behind, so what they have just said comes first here.
+    unpriced = unpriced_extra(reply)
+    told_a_late_day, open_still = [], []
+    for q in board.pending(shop):
+        if q.kind == "when" and q.id in column.answers:
+            if not (reply and asked_for_sooner(asked)):  # or they have just answered that
+                open_still.append(q)
+        elif q.kind == "when" and just_told(q, asked, reply) and board.too_slow(days(reply)):
+            told_a_late_day.append(q)
+        elif (
+            unpriced
+            and q.kind == "extra"
+            and subject(f"{q.label} {q.spoken}") & subject(f"{unpriced} {last_sentence(asked)}")
+        ):
+            continue  # asked about in a better way below
+        elif not just_told(q, asked, reply):
+            open_still.append(q)
+    lines = [f"- {unpriced}: they said it is extra but not how much. Ask how much."] if unpriced else []
+    lines += map(line, told_a_late_day + open_still)
+    if reply and not lines and not column.asks and "?" not in reply:
         return ""
     # Shown the whole list, it skips ahead. With no way out, it makes something up.
-    now, instead = [*map(line, open_still), *2 * [f"- Nothing. Say only: {speech.ok}"]][:2]
+    now, instead = [*lines, *2 * [f"- Nothing. Say only: {speech.ok}"]][:2]
     waiting = (
         f"\nYou are already checking this with the customer, so don't guess: {column.asks}\n" if column.asks else ""
     )
@@ -131,19 +198,21 @@ Only if they have just told you that, or won't say, ask this instead:
 {instead}
 {waiting}
 How to talk:
-- Like a friendly person on a quick call: at most 18 words of everyday spoken {speech.style}. Common English words are fine.
+- Like a friendly person on a quick call: at most 14 words of everyday spoken {speech.style}. Common English words are fine.
+- Get to the point, in the simplest words, the way people talk in a shop. No long or formal words.
 - First react to what they just said, in two or three words that fit, such as: {speech.reactions} Never react the same way twice in a row.
 - If they just told you a price, react by saying the figure back, such as: {speech.price_back} They will correct you if you misheard.
 - If they want you to repeat, say your last question again in simpler words.
 - If they asked you something about the job, such as the company, the model or the address, answer it from "What you know" before anything else. If it isn't there, say only: {speech.checking}
 - Then ask what you have to ask now, one thing at a time, and end the question with "?".
-- If they didn't answer your last question, ask it again in other words. Never ask the same thing twice in the same words.
+- If they answered only in part, take what they said as settled and ask only for what is missing.
+- If they didn't answer your last question at all, ask it again in other words. Never ask the same thing twice in the same words.
 - A line of yours that ends in "…" was cut off there. They didn't hear the rest.
 
 Limits:
 - Ask only what you were told to ask, nothing else.
 - If they won't tell you something, accept it and go on.
-- You only collect information. Never bargain, book, agree to anything, or offer to send or do anything.
+- You only collect information. Never bargain over the price, book, agree to anything, or offer to send or do anything.
 - If they offer to send someone or to keep something ready, say you will ask the customer first.
 - Never say a price they haven't said in this call.
 - Never mention other shops, or that you are calling anyone else. If they ask about that, don't deny it either. Say you can't talk about that.
@@ -263,6 +332,8 @@ ASKED = {
 def just_asked(question: Question, asked: str) -> bool:
     """Whether our last sentence asked this, in whatever words the talker chose. Only knows the two it is used for."""
     last = last_sentence(asked)
+    if question.id == "when" and GUARANTEE.search(last):
+        return False
     return bool(re.search(ASKED[question.id], last, re.I)) or (question.id == "when" and days(last) is not None)
 
 
@@ -359,6 +430,7 @@ def practice_facts(
     brings_it_up: bool,
     parts: list[tuple[str, int]] = (),
     what: str = "Price",
+    guarantee: str = "",
 ) -> str:
     """What an AI shopkeeper knows. One that doesn't bring up the extra shows whether the question reached it."""
     terms = f"{extra} is {cost} rupees extra." if cost else f"{extra} is included, no extra charge."
@@ -368,7 +440,8 @@ def practice_facts(
         else "Never bring this up yourself, only if asked."
     )
     needed = "".join(f"\n- If {part} is needed: {rupees} rupees more. Say so only if asked." for part, rupees in parts)
-    return f"- {what}: {price} rupees.\n- {terms} {habit}{needed}\n- Can be done: {when}."
+    promise = f"\n- Guarantee on the work: {guarantee}." if guarantee else ""
+    return f"- {what}: {price} rupees.\n- {terms} {habit}{needed}\n- Can be done: {when}.{promise}"
 
 
 def practice_shop(facts: str, language: str) -> str:

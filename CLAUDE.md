@@ -39,7 +39,9 @@ They run in parallel, so the board is always one reply behind the talker. Code t
 - `prompts.just_told` crosses off what their last words seem to answer, or the talker asks for it again. A wrong guess is back on its list one reply later.
 - `_carry_on` speaks up when our last line asked nothing but a question is now open. It says `prompts.next_question` itself, because a talker that thinks it is done only repeats "ठीक है जी।". It detects this by looking for `?`, so every question the AI asks must end with one.
 - `_look_again` reads a reply a second time when it sounds like an extra charge (`names_an_extra`) and the reader found none. One missed charge once made the wrong shop best.
-- `nothing_else` settles `OTHER` when they say so unasked, unless the reader found a charge in the same reply. Otherwise every shop is asked again at the end.
+- `OTHER` is asked once at most. `_apply` settles it when a shop names a charge in reply to it, or brings one up unasked, and `nothing_else` when they say so unasked. The first people to try it were asked again right after naming the fitting charge.
+- `unpriced_extra` spots "गैस का अलग से" with no figure in their last words, so the talker asks how much at once instead of repeating the question they have just answered.
+- `Shop.pushed`: a shop that is slower than `Board.too_slow` allows is asked once for an earlier day, and `pending` keeps "when" open until then. The day moves only on a clear yes: "मुश्किल है" and "कोशिश करूँगा" leave it (`_no_new_day`), and `Answer.was` keeps the first one for the screen.
 - `_unread` holds replies the reader failed on and reads them with the next one.
 - `Shop.unclear` makes the talker ask again when the board rejected an answer.
 - `_watch` notices a quiet line, and `Ear.our_turn` says who owes the next words. If we do, a request has failed or is hanging: it is dropped, tried once more, then the call ends. If the shop does, it is asked to hold, asked if it's there, or thanked and left.
@@ -98,7 +100,8 @@ All of this was seen in live tests, and `_apply` and the prompts are written aro
 - `maybe` is charged only if something turns out to be needed. That depends on the job and not on the shop, so once one shop says "अगर" the question is a `maybe` for all of them. `in_case` says who would be best if it is needed.
 - `best` puts being in time first (`within`, days from today, None for no rush), then the lowest total. `days` reads dates and days from the shop's words, and a plain "हाँ" takes the day we asked about.
 - An extra with no known cost keeps its question open and stops the shop being picked. "Won't say" is a normal, final answer.
-- `OTHER` ("any other charge?") is an `extra` too, so no shop is picked before answering it.
+- `OTHER` ("any other charge?") is an `extra` too, so no shop is picked before answering it. An amount of 0 there means that all they charge has a row of its own.
+- Repairs and services also get a fixed question about the guarantee (`plan["guarantee"]`), unless the customer asked about it. Its "30 दिन" must never be read as when the work is done.
 - Code ends a call when `pending(shop)` is empty, or after `MAX_STALLED` replies in a row that settle nothing.
 - `Call.clips` is indexed by the board's turn numbers, so both must grow together.
 
@@ -106,7 +109,7 @@ All of this was seen in live tests, and `_apply` and the prompts are written aro
 
 - Shopkeepers must never learn from us that other shops are being called. This covers prompts, `shop.html` and anything the `/api/shops/{link}` routes return. If they ask, the caller says it can't talk about that. It must not deny it.
 - The caller says it is an AI and that the call is recorded in its first line, which is fixed text in `prompts.opening`. What the customer needs follows as a second line. `speaks_first=True` ignores the shop until that line ends, because people say hello as they pick up. Don't set it for `PracticeShop`, which never speaks first and would hear nothing.
-- It never bargains, books or agrees.
+- It never bargains over the price, books or agrees. Asking once for an earlier day is all the pushing it does.
 - AI shopkeepers are always labelled in the interface.
 - Recordings and transcripts are never written to disk or logged by the server. Conversations are logged at INFO, and the server logs from WARNING up.
 
@@ -120,7 +123,7 @@ All of this was seen in live tests, and `_apply` and the prompts are written aro
 
 Plain HTML with inline CSS and JavaScript, no build step. Every server event carries the whole state, and `put()` in `index.html` redraws only the parts whose data changed, so rows keep their animation and inputs keep their focus. Set text through `textContent`: shop speech and model output are untrusted.
 
-A row is yellow while a charge one shop raised is still open in another call, and the red cord runs from that shop to each one still to be asked (`stillToAsk`). The headline follows the same rule. The example on the start page goes through the same `draw()` with made-up states and no `url`, which is why its answers have no play button.
+A row is yellow while a charge one shop raised is still open in another call, and the red cord runs from that shop to each one still to be asked (`stillToAsk`). The headline follows the same rule. Once all calls are over, `slip` writes the best shop's answers out as a bill, always marked if the shopkeeper was an AI. The example on the start page goes through the same `draw()` with made-up states and no `url`, which is why its answers have no play button.
 
 The `web` folder must also work as plain files with no server: `/#recording` plays `web/recording/`, which mirrors the clip URLs of the real API. That folder is ignored by git, and has to be recorded again whenever the state sent to the page changes shape. Only ever record AI shopkeepers, and never publish a recording made with `tests.stand_in`.
 

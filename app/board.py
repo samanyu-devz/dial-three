@@ -159,6 +159,12 @@ def _ruled_out(clause: str) -> set[str]:
 
 def days(text: str, today: date | None = None) -> int | None:
     """In how many days they say it will be done, 0 for today. The latest if they name several, None if none."""
+    found, not_then = _named_days(text, today)
+    return max(found, default=max(not_then) + 1 if not_then else None)  # "आज तो नहीं" is tomorrow at best
+
+
+def _named_days(text: str, today: date | None = None) -> tuple[list[int], set[int]]:
+    """The days they name, and the days they say no to."""
     today = today or datetime.now(INDIA).date()
     text = re.sub(r"\bno need\b", "not", NO_TROUBLE.sub(" ", text), flags=re.I)
     text = re.sub(r"\bday after tomorrow\b", "परसों", text, flags=re.I)
@@ -178,8 +184,13 @@ def days(text: str, today: date | None = None) -> int | None:
             found += [n for n, day in dates if day.day == int(before) and MONTHS[word] in (None, day.month)][:1]
         if word in UNITS and before.isdigit():
             found.append(round(int(before) * UNITS[word]))
-    found = [day for day in found if day not in not_then]
-    return max(found, default=max(not_then) + 1 if not_then else None)  # "आज तो नहीं" is tomorrow at best
+    return [day for day in found if day not in not_then], not_then
+
+
+# "आज का मुश्किल है", "कोशिश करूँगा": no promise.
+UNSURE = re.compile(
+    r"कोशिश|शायद|मुश्किल|बिजी|बिज़ी|व्यस्त|देखता|देखते|\b(try|maybe|perhaps|might|difficult|hard|tough|busy)\b", re.I
+)
 
 
 NOTHING_ELSE = re.compile(
@@ -245,6 +256,7 @@ class Answer:
     refused: bool = False
     percent: float | None = None  # an extra given as a rate, such as 18% GST
     days: int | None = None  # how soon, if they named a time
+    was: str = ""  # the later day they gave before we asked for a sooner one
 
 
 @dataclass
@@ -257,6 +269,7 @@ class Shop:
     answers: dict[str, Answer] = field(default_factory=dict)
     unclear: set[str] = field(default_factory=set)  # answered, but not in a way we could use
     asks: str | None = None  # what this shop wants to know from the customer
+    pushed: bool = False  # whether we have asked if it can be done sooner
 
 
 class Rejected(ValueError):
@@ -321,12 +334,37 @@ class Board:
             named = days(said) if named is None else named
             no = says_no(said)
             answer.days = days(asked) if named is None and not no else named
-            if answer.days is None and not no and before and before.days is not None:
-                self.shops[shop].unclear.discard(question_id)
-                raise Rejected("they had already named a day")  # and this is only the tail of it, such as "आएगा।"
+            if before and before.days is not None:
+                if self._no_new_day(said, asked, answer.days, before.days):
+                    self.shops[shop].unclear.discard(question_id)
+                    raise Rejected("they had already named a day")
+                if answer.days is not None and answer.days < before.days:
+                    answer.was = before.value
         self.shops[shop].answers[question_id] = answer
         self.shops[shop].unclear.discard(question_id)
         return answer
+
+    @staticmethod
+    def _no_new_day(said: str, asked: str, new: int | None, before: int) -> bool:
+        """Whether this leaves the day they gave as it was. Only a clear yes makes it an earlier one."""
+        found, ruled_out = _named_days(said)
+        if not says_no(said) and new is None:
+            return True  # only the tail of what they said, such as "आएगा।"
+        if (new is None or new < before) and UNSURE.search(unicodedata.normalize("NFC", said)):
+            return True
+        # "आज नहीं हो पाएगा", or a plain no to "आज हो सकता है?"
+        turned_down = max(ruled_out) if ruled_out else days(asked)
+        return not found and says_no(said) and (turned_down is None or turned_down < before)
+
+    @property
+    def named_day(self) -> bool:
+        """Whether the customer's own words say when they need it."""
+        return bool(self.details) and days(self.details[0]) is not None
+
+    def too_slow(self, in_days: int | None) -> bool:
+        """Whether it is worth asking for an earlier day: today if it is urgent, or else the day they need it."""
+        hoped = 1 if self.within is None else 0 if self.within == 1 and not self.named_day else self.within
+        return in_days is not None and in_days > hoped
 
     def add_question(self, shop: str, label: str, ask: str, quote: str,
                      kind: str = "extra", spoken: str = "") -> tuple[Question, bool]:  # fmt: skip
@@ -361,11 +399,18 @@ class Board:
     def pending(self, shop: str) -> list[Question]:
         """What this shop still has to tell us: the price, then what a shop brought up, then the rest.
 
+        That includes when it can be done, if they are slow and we haven't asked yet whether it can be sooner.
+
         Empty once the call is over.
         """
         if not self.shops[shop].live:
             return []
-        still = [q for q in self.questions.values() if self._open(shop, q)]
+        column = self.shops[shop]
+        still = [
+            q for q in self.questions.values()
+            if self._open(shop, q)
+            or (q.kind == "when" and not column.pushed and self.too_slow(column.answers[q.id].days))
+        ]  # fmt: skip
         return sorted(still, key=lambda q: (q.kind != "price", q.raised_by is None))
 
     def finish(self, shop: str) -> None:

@@ -187,7 +187,7 @@ def test_what_the_reader_gets_wrong_does_not_reach_the_bill(calls):
         a.replies = [found([price(600, "600 लगेगा")], [extra, price_again, their_question], None, "कंपनी कौन सी है")]
         await a._read("600 लगेगा, गैस अलग है। कंपनी कौन सी है?")
         assert list(board.questions) == ["price", "other", "gas"]
-        assert [q.id for q in board.pending("A")] == ["gas", "other"], "extra with no figure is not free"
+        assert [q.id for q in board.pending("A")] == ["gas"], "extra with no figure is not free"
 
         a.replies = [found([answer("price", "Can't say", None, "देखकर बताएँगे", "refused")])]
         await a._read("गैस का देखकर बताएँगे")
@@ -195,13 +195,13 @@ def test_what_the_reader_gets_wrong_does_not_reach_the_bill(calls):
 
         a.replies = [found([price(50, "50 लगेंगे"), answer("gas", "₹50", 50, "50 लगेंगे")])]
         await a._read("50 लगेंगे")
-        assert board.total("A") == (650, False), "the cost of the extra does not replace the price"
+        assert board.total("A") == (650, True), "the cost of the extra does not replace the price"
 
         visit = condition("Visit charge", "विज़िट", "₹200", 200, "विज़िट के 200")
         a.replies = [found([answer("other", "₹200", 200, "विज़िट के 200")], [visit])]
         await a._read("विज़िट के 200")
-        assert board.total("A") == (850, False), "a charge with its own row counts once"
-        assert [q.id for q in board.pending("A")] == ["other"], "and we still ask whether that is all"
+        assert board.total("A") == (850, True), "a charge with its own row counts once"
+        assert not board.pending("A"), "they bring charges up by themselves, so we don't ask whether that is all"
 
     asyncio.run(run())
 
@@ -278,14 +278,119 @@ def test_a_shop_that_said_nothing_else_is_not_asked_again(calls):
     asyncio.run(run())
 
 
-def test_nothing_else_but_a_charge_is_still_asked_about(calls):
+def test_whoever_names_their_charges_is_not_asked_for_more(calls):
     async def run():
         board, a, _ = await calls()
         board.questions[OTHER.id] = OTHER
         fitting = condition("Fitting", "फिटिंग", "₹200", 200, "200 फिटिंग के")
         a.replies = [found([price(5000, "5000")], [fitting])]
         await a._read("5000, और कोई चार्ज नहीं, बस 200 फिटिंग के।")
-        assert [q.id for q in board.pending("A")] == ["other"]
+        assert not board.pending("A") and board.total("A") == (5200, True)
+        assert [q.id for q in board.pending("B")] == ["price", "fitting", "other"], "the other shop hasn't said"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cost", [200, None])
+def test_any_other_charge_is_asked_once(calls, cost):
+    """Seen by its first users: they named the fitting, and were asked again whether there was anything else."""
+
+    async def run():
+        board, a, _ = await calls()
+        board.questions[OTHER.id] = OTHER
+        a.replies = [found([price(5000, "5000")])]
+        await a._read("5000 लगेंगे")
+        a.talk.append({"who": "caller", "text": f"अच्छा, 5000 रुपये। {OTHER.ask}"})
+        said = f"हाँ जी, फिटिंग के {cost} अलग से" if cost else "हाँ जी, फिटिंग का अलग से लगेगा"
+        quote = said.split(", ")[1]
+        a.replies = [found([answer("other", "Fitting", cost, quote)], [condition("Fitting", "फिटिंग", "", cost, quote)])]
+        await a._read(said)
+        assert [q.id for q in board.pending("A")] == ([] if cost else ["fitting"]), (
+            "only what it costs, if they didn't say"
+        )
+        assert board.total("A") == (5000 + (cost or 0), bool(cost))
+
+    asyncio.run(run())
+
+
+def test_a_second_figure_after_a_named_charge_is_not_lost(calls):
+    async def run():
+        board, a, _ = await calls()
+        board.questions[OTHER.id] = OTHER
+        a.talk.append({"who": "caller", "text": OTHER.ask})
+        fitting = condition("Fitting", "फिटिंग", "₹200", 200, "फिटिंग के 200")
+        a.replies = [found([price(5000, "5000"), answer("other", "₹100", 100, "100 ऊपर से")], [fitting])]
+        await a._read("5000, फिटिंग के 200, और 100 ऊपर से")
+        assert board.total("A") == (5300, True)
+
+    asyncio.run(run())
+
+
+def prompt_after(board, asked, reply):
+    talk = [{"role": "assistant", "content": asked}, {"role": "user", "content": reply}]
+    return prompts.caller(board, "A", talk)
+
+
+def test_the_talker_follows_up_on_a_charge_at_once(calls):
+    """It speaks before the board knows, and used to repeat the question they had just answered."""
+
+    async def run():
+        board, a, _ = await calls()
+        board.questions |= {OTHER.id: OTHER, "when": Question("when", "When", "कब तक हो जाएगा?", "when")}
+        a.replies = [found([price(600, "600")])]
+        await a._read("600")
+        now = prompt_after(board, OTHER.ask, "हाँ, फिटिंग का अलग से लगेगा").split("Only if")[0]
+        assert "फिटिंग का अलग से लगेगा: " in now and "Ask how much" in now and OTHER.ask not in now
+        for told in ("हाँ, फिटिंग के 200 अलग से", "फिटिंग के 200 लगेंगे", "पाइप बदला तो अलग"):
+            assert OTHER.ask not in prompt_after(board, OTHER.ask, told)
+
+        gas = Question("gas", "Gas", prompts.charge_question("गैस"), "extra", "B", "गैस")
+        board.questions["gas"] = gas
+        again = prompt_after(board, gas.ask, "नहीं जी अलग से लगेगा")
+        assert "Ask how much" in again and f"- {gas.ask}" not in again
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "reply, unpriced",
+    [
+        ("600 लगेगा और गैस का अलग से लगेगा", True),
+        ("नहीं, अलग से लगेगा", True),
+        ("Gas is extra.", True),
+        ("गैस का अलग से, ढाई हज़ार", False),
+        ("गैस के 2,500 अलग से", False),
+        ("18% GST अलग से", False),
+        ("अलग से कुछ नहीं लगेगा", False),
+        ("No extra charge.", False),
+        ("600 लगेगा", False),
+    ],
+)
+def test_an_extra_without_its_cost(reply, unpriced):
+    assert bool(prompts.unpriced_extra(reply)) == unpriced
+
+
+def test_a_slow_shop_is_asked_once_whether_it_can_be_sooner(calls):
+    async def run():
+        board, a, _ = await calls()
+        board.questions["when"] = Question("when", "When", "कब तक हो जाएगा?", "when")
+        board.within, today = 1, SPEECH[HINDI].today
+        a.replies = [found([price(600, "600")])]
+        await a._read("600")
+        asked = board.questions["when"].ask
+        a.talk.append({"who": "caller", "text": asked})
+        assert today in prompt_after(board, asked, "3-4 दिन लगेंगे"), "at once, before the board knows"
+        assert today not in prompt_after(board, asked, "आज शाम तक")
+        a.replies = [found([answer("when", "In 4 days", None, "3-4 दिन लगेंगे")])]
+        await a._read("3-4 दिन लगेंगे")
+        assert board.shops["A"].live and prompts.next_question(board, "A") == today
+
+        a.talk.append({"who": "caller", "text": today})
+        assert not prompt_after(board, today, "नहीं जी, मुश्किल है"), "a no is a no"
+        a.replies = [found([answer("when", "Tomorrow evening", None, "कल शाम तक कर दूँगा")])]
+        await a._read("आज तो नहीं, कल शाम तक कर दूँगा")
+        when = board.shops["A"].answers["when"]
+        assert (when.days, when.was) == (1, "In 4 days") and not board.shops["A"].live, "asked once and no more"
 
     asyncio.run(run())
 
@@ -300,7 +405,7 @@ def test_nothing_more_does_not_make_a_named_charge_free(calls):
         misfiled = answer("when", "home visit is extra", None, "और होम विज़िट का अलग से चार्ज होगा", "costs_money")
         a.replies = [found([price(800, "800 रुपये लगेंगे"), misfiled], [visit])]
         await a._read("800 रुपये लगेंगे और होम विज़िट का अलग से चार्ज होगा।")
-        assert [q.id for q in board.pending("A")] == ["home_visit", "when", "other"], "it says nothing about when"
+        assert [q.id for q in board.pending("A")] == ["home_visit", "when"], "it says nothing about when"
 
         a.talk.append({"who": "caller", "text": f"Home visit के 200, ठीक है जी। {OTHER.ask}"})
         nothing_more = answer("home_visit", "No extra charge", 0, "और कोई चार्ज नहीं लगेगा")
@@ -309,7 +414,7 @@ def test_nothing_more_does_not_make_a_named_charge_free(calls):
         assert [q.id for q in board.pending("A")] == ["home_visit", "when"], "it answers only what we asked"
         assert board.total("A") == (800, False)
 
-        del board.shops["A"].answers["other"]
+        board.shops["A"].answers.pop("other", None)
         a.replies = [found([{**nothing_more, "question_id": "price"}])]
         await a._read("नहीं, इसके अलावा और कोई चार्ज नहीं लगेगा।")
         assert board.shops["A"].answers["other"].amount == 0, "even when the reader files it under the price"
@@ -396,7 +501,8 @@ def test_what_the_reader_files_under_the_wrong_question(calls):
         await a._read("600 लगेगा")
         a.talk.append({"who": "caller", "text": OTHER.ask})
         await a._read(any_part)
-        assert board.questions["part"].kind == "maybe" and "other" not in board.shops["A"].answers
+        assert board.questions["part"].kind == "maybe" and board.shops["A"].answers["other"].amount == 0
+        assert [q.id for q in board.pending("A")] == ["part"]
 
         asks = "पार्ट ओरिजिनल चाहिए क्या?"
         refused = answer("price", "Not mentioned", None, asks) | {"status": "refused"}
@@ -465,7 +571,7 @@ def test_the_talker_skips_what_it_was_told_a_moment_ago(calls):
 @pytest.mark.parametrize("spoken", ["फ़िल्टर", "फ़िल्टर का पैसा अलग से", "फ़िल्टर अलग से होगा", "फ़िल्टर का खर्चा।"])
 def test_a_charge_is_asked_about_by_name(spoken):
     """The real model often adds the rest of the sentence."""
-    assert prompts.charge_question(prompts.charge_name(spoken)) == "फ़िल्टर इसी में शामिल है, या उसका अलग से लगेगा?"
+    assert prompts.charge_question(prompts.charge_name(spoken)) == "फ़िल्टर इसी में है, या अलग से लगेगा?"
 
 
 def test_any_other_charge_is_only_for_the_reader_to_settle_when_just_asked():
@@ -473,7 +579,7 @@ def test_any_other_charge_is_only_for_the_reader_to_settle_when_just_asked():
     board = Board("", [], [Question("price", "Price", "कितना लगेगा?", "price"), OTHER], ["A"])
     for asked, names in (
         ("ठीक है जी। कितना लगेगा?", ["price"]),
-        ("ठीक है जी। इसके अलावा और कोई charge तो नहीं लगेगा?", ["price", "other"]),
+        ("ठीक है जी। और कोई charge तो नहीं लगेगा?", ["price", "other"]),
     ):
         assert [q.id for q in prompts.listed(board, asked)] == names
         ids = prompts.reader_schema(board, asked)["properties"]["answers"]["items"]["properties"]["question_id"]["enum"]
@@ -597,7 +703,8 @@ def test_a_tamil_shop_is_read_in_english(calls, translated):
         board, _, b = await calls("ta-IN")
         board.questions["when"] = Question("when", "When", "", "when")
         system = await b._instructions(TAMIL_TALK)
-        assert "Ask this now:\n- When பத்தி" in system, "the talker already knows the price, before the reader does"
+        now = system.split("Ask this now:\n")[1]
+        assert now.startswith("- gas is extra: ") and "- When பத்தி" in now, "it knows that much before the reader does"
 
         async def reader(reply, asked, again=False):
             assert (reply, asked) == (IN_ENGLISH[SAID_IN_TAMIL], IN_ENGLISH[ASKED_IN_TAMIL])

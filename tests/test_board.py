@@ -330,3 +330,50 @@ def test_a_total_said_back_is_not_a_new_price(board):
     board.hear("A", "नहीं, सर्विस के 1200")
     board.record("A", "price", "", "सर्विस के 1200", 1200)
     assert board.total("A")[0] == 1500, "a real correction still counts"
+
+
+@pytest.mark.parametrize(
+    "request_, within, slow",
+    [
+        ("my fan isn't working", 1, 1),  # today, if they can
+        ("my fan isn't working", 3, 4),  # the customer changed it on the screen
+        ("cake by tomorrow", 1, 2),
+        ("cake in 3 days", 3, 4),
+        ("AC service", None, 2),
+    ],
+)
+def test_when_it_is_worth_asking_for_an_earlier_day(request_, within, slow):
+    board = Board("", [request_], [Question("when", "When", "कब तक?", "when")], ["A"], within)
+    assert board.too_slow(slow) and not board.too_slow(slow - 1) and not board.too_slow(None)
+
+
+@pytest.mark.parametrize(
+    "reply, days_",
+    [
+        ("हाँ जी, हो जाएगा", 0),
+        ("ठीक है, आज शाम को भेज देता हूँ", 0),
+        ("कल सुबह कर दूँगा", 1),
+        ("नहीं जी", 3),
+        ("आज तो नहीं हो पाएगा", 3),
+        ("आज का तो मुश्किल है", 3),
+        ("आज बहुत बिज़ी हैं", 3),
+        ("कोशिश करूँगा", 3),
+        ("आज कोशिश करता हूँ", 3),
+        ("Today is difficult.", 3),
+        ("I will try.", 3),
+        ("Yes, it can be done.", 0),
+    ],
+)
+def test_only_a_real_yes_moves_the_day(board, reply, days_):
+    says(board, "A", "3 दिन लगेंगे", "when")
+    board.hear("A", reply)
+    try:
+        board.record("A", "when", "", reply, asked="आज हो सकता है क्या?")
+    except Rejected:
+        pass
+    assert board.shops["A"].answers["when"].days == days_ and "when" not in board.shops["A"].unclear
+
+
+def test_a_day_they_take_back_is_gone(board):
+    says(board, "A", "कल हो जाएगा", "when")
+    assert says(board, "A", "नहीं, कल नहीं हो पाएगा", "when").days == 2

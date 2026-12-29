@@ -34,7 +34,15 @@ def test_every_line_is_in_its_own_language(language):
         assert LETTERS[language].search(line), f"{name} isn't in {language}"
         assert not any(letters.search(line) for letters in others), f"{name} has words of another language"
     speech = SPEECH[language]
-    questions = [speech.other, speech.look_first, speech.how_much_that, speech.still_there]
+    questions = [
+        speech.other,
+        speech.look_first,
+        speech.guarantee,
+        speech.today,
+        speech.sooner,
+        speech.how_much_that,
+        speech.still_there,
+    ]
     named = [speech.charge, speech.part, speech.how_much, speech.and_part, speech.about]
     assert all(line.endswith("?") for line in questions + named), "or the call takes the line for left hanging"
     assert all(line.count("{}") == 1 for line in named)
@@ -79,7 +87,7 @@ def test_a_charge_from_a_tamil_call_is_asked_about_in_hindi(board):
     gas_from(board, "B", "gas is extra", "gas தனி")
     board.hear("A", "600 लगेगा")
     board.record("A", "price", "₹600", "600 लगेगा", 600)
-    assert prompts.next_question(board, "A") == "गैस इसी में शामिल है, या उसका अलग से लगेगा?"
+    assert prompts.next_question(board, "A") == "गैस इसी में है, या अलग से लगेगा?"
 
 
 def test_a_part_or_a_detail_from_another_call_has_a_tamil_question_too(board):
@@ -189,7 +197,7 @@ def test_the_talker_skips_what_a_tamil_shop_has_just_told_it(board):
 
     assert still_asks("Yes, tell me.") == ["price", "gas"]
     assert still_asks("It will be 600 rupees.") == ["gas", "when"]
-    assert still_asks("600, and gas is 2500 extra.") == ["when", "other"]
+    assert still_asks("600, and gas is 2500 extra.") == ["when"]
     assert still_asks("600, we will come tomorrow.") == ["gas", "other"]
 
     board.hear("B", "600 rupees, gas is 2500")
@@ -199,6 +207,7 @@ def test_the_talker_skips_what_a_tamil_shop_has_just_told_it(board):
     assert still_asks("Yes, it will be done.", by_tomorrow) == ["other"]
     assert still_asks("No, it can't be done.", by_tomorrow) == ["when", "other"]
     assert still_asks("Hello? Who is this?", by_tomorrow) == ["when", "other"]
+    assert still_asks("Yes, fitting is 200.", "Is there any other charge apart from this?") == ["when"]
     for nothing_else in ("There is nothing else.", "No other charges.", "That's all."):
         assert still_asks(nothing_else, "Is there any other charge apart from this?") == ["when"]
 
