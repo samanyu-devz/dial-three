@@ -394,7 +394,7 @@ async def running():
         swap.setattr(call, "SarvamRealtimeSTTService", Hearing)
         swap.setattr(call, "SarvamTTSService", Speaking)
         swap.setattr(call, "SarvamLLMService", Thinking)
-        swap.setattr(call, "SileroVADAnalyzer", Meter)
+        swap.setattr(call, "Pauses", Meter)
         swap.setattr(call, "LocalSmartTurnAnalyzerV3", Ending)
         swap.setattr(livekit, "LiveKitTransportClient", Room)
         swap.setattr(server, "shopkeepers", Shopkeepers())

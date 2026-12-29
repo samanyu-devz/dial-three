@@ -14,7 +14,7 @@ The part that needs three calls at once: when one shop mentions a charge you did
 
 1. Type or say what you need, and pick Hindi or Tamil for each shop. It becomes a few questions in those languages.
 2. Each shop answers through a link opened on a phone. AI shopkeepers can answer too, and are always labelled.
-3. Answers appear as they are spoken, with English under anything said in Tamil. Tap one to hear the shop say it.
+3. Answers appear as they are spoken, with English under anything said in Hindi or Tamil. Tap one to hear the shop say it.
 4. If a shop asks something you didn't mention, the question comes to your screen and your answer goes back into the call.
 5. Under each full bill you see how it adds up, such as ₹600 + ₹50 cake box. The pick is the lowest full bill among the shops that can do it in time. The app works out how soon you need it: a broken fan can't wait, a routine service can. If it guesses wrong, change it under "When".
 6. A charge that applies only if something turns out to be needed ("अगर कॉइल बदलनी पड़ी तो 2400") stays out of the bill and gets its own row. If it would change the pick, the page says so.

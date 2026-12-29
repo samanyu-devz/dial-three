@@ -104,3 +104,14 @@ SPEECH = {
         checking="ஒரு நிமிஷம், நான் கேட்டுட்டு சொல்றேன்.",
     ),
 }
+
+# Our fixed Hindi lines, for the customer's screen. They come up in most calls, so they don't take a request each time.
+ENGLISH = {
+    SPEECH[HINDI].opening: "Hello, I am a customer's AI assistant, and this call is being recorded.",
+    SPEECH[HINDI].closing: "Thank you very much, I will let them know. Goodbye!",
+    SPEECH[HINDI].ok: "Okay.",
+    SPEECH[HINDI].still_there: "Hello, can you hear me?",
+    SPEECH[HINDI].hold: "Just a minute, I am asking.",
+    SPEECH[HINDI].other: "There won't be any other charge, will there?",
+    SPEECH[HINDI].guarantee: "How long is the guarantee on the work?",
+}

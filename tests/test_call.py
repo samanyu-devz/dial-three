@@ -4,6 +4,7 @@ import re
 import wave
 
 import pytest
+from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     EndFrame,
@@ -19,11 +20,11 @@ from pipecat.processors.frame_processor import FrameDirection
 
 from app import prompts
 from app.board import Board, Question
-from app.call import MAX_STALLED, Call, Ear, LivePrompt, cuts_in
+from app.call import MAX_STALLED, Call, Ear, LivePrompt, Pauses, PracticeShop, cuts_in
 from app.languages import HINDI, SPEECH
 from app.planner import OTHER
 from app.sarvam import SarvamError
-from tests.scripted import answer, condition, found
+from tests.scripted import FAKE_KEYS, answer, condition, found
 
 
 @pytest.fixture
@@ -665,6 +666,31 @@ def test_sound_goes_on_in_pieces_big_enough_for_the_server_to_keep_up_with():
     asyncio.run(run())
 
 
+def test_finding_the_pauses_never_waits_for_another_thread():
+    """Handing over each piece of sound and back took longer than the sound itself on a busy server."""
+
+    async def run():
+        pauses = Pauses(sample_rate=16000)
+        pauses.set_sample_rate(16000)
+        pauses._executor.shutdown()
+        assert await pauses.analyze_audio(bytes(4096)) == VADState.QUIET
+
+    asyncio.run(run())
+
+
+def test_an_ai_shopkeeper_goes_by_saaras_alone(monkeypatch):
+    """Finding the pauses ourselves fell 20 seconds behind on the live server, and they never got a word in."""
+    for name, value in FAKE_KEYS.items():
+        monkeypatch.setenv(name, value)
+
+    async def run():
+        for language in SPEECH:
+            hears = PracticeShop("room", "Price: 600 rupees", "voice", language).voice.user._params
+            assert hears.vad_analyzer is None and not hears.user_turn_strategies.requires_vad
+
+    asyncio.run(run())
+
+
 def test_a_clip_holds_the_reply_with_a_second_before_it():
     async def run():
         ear = Ear()
@@ -767,20 +793,25 @@ def test_a_hindi_shop_is_read_in_hindi_and_shown_in_english(calls, translated, m
     async def run():
         board, a, _ = await calls("ta-IN")
         await a._instructions([{"role": "assistant", "content": "कितना लगेगा?"}, {"role": "user", "content": "600"}])
+        assert a.english[a.speech.opening].startswith("Hello"), "our fixed lines need no request"
+        ready = dict(a.english)
         a._we_said("कितना लगेगा?")
-        await asyncio.sleep(0)
-        assert not translated, "nothing waits for it, so it can go along with the reply"
+        await asyncio.sleep(0.01)
+        assert translated == [(["कितना लगेगा?"], "hi-IN")], "the customer is reading along, so it can't wait"
 
         async def reader(reply, asked, again=False):
             assert (reply, asked) == ("जी, 600 लगेगा।", "कितना लगेगा?")
+            await asyncio.sleep(0.01)
+            assert "जी, 600 लगेगा।" in a.english, "before the reader is done with it"
             return found([price(600, "600 लगेगा")])
 
         a._ask_reader = reader
         await a._read("जी, 600 लगेगा।")
+        a._we_said(a.speech.ok)
         await asyncio.sleep(0.01)
         assert board.shops["A"].heard == ["जी, 600 लगेगा।"] and board.total("A")[0] == 600
-        assert translated == [(list(said), "hi-IN")], "the two lines and the quote in the table, in one request"
-        assert a.english == said
+        assert translated == [([line], "hi-IN") for line in said], "the quote in the table went with our next line"
+        assert a.english == ready | said
 
     asyncio.run(run())
 
@@ -800,10 +831,10 @@ def test_english_that_failed_to_come_is_asked_for_again(calls, monkeypatch):
         a.replies = [found()]
         await a._read("एक मिनट।")
         await asyncio.sleep(0.01)
-        assert tries == [["एक मिनट।"]] and not a.english
+        assert tries == [["एक मिनट।"]] and "एक मिनट।" not in a.english
         a._over()
         await asyncio.sleep(0.01)
-        assert a.english == {"एक मिनट।": "English"}
+        assert a.english["एक मिनट।"] == "English"
 
     asyncio.run(run())
 

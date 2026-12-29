@@ -18,6 +18,7 @@ from loguru import logger
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -49,13 +50,17 @@ from pipecat.transcriptions.language import Language
 from pipecat.transports.livekit.transport import LiveKitParams, LiveKitTransport
 from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
 from pipecat.turns.user_start import BaseUserTurnStartStrategy
-from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy, TurnAnalyzerUserTurnStopStrategy
+from pipecat.turns.user_stop import (
+    ExternalUserTurnStopStrategy,
+    SpeechTimeoutUserTurnStopStrategy,
+    TurnAnalyzerUserTurnStopStrategy,
+)
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from app import prompts
 from app.board import Board, Rejected, days, depends, mend_numbers, names_an_extra, nothing_else, subject, tokens
-from app.languages import HINDI, LETTERS, SPEECH
+from app.languages import ENGLISH, HINDI, LETTERS, SPEECH
 from app.sarvam import SarvamError, ask_json, decide, translate
 
 # LiveKit's native library prints about 65 harmless lines a call, some of them marked as errors.
@@ -71,6 +76,7 @@ MAX_STALLED = 4  # how many replies in a row may settle nothing before we thank 
 PAUSE_MS = 600  # how long they must be silent before their reply counts as over, if it sounds finished
 LONG_PAUSE_SECS = 2  # and if it doesn't: "आज शाम को, मतलब ..."
 ANY_PAUSE_SECS = 0.8  # and in a language Smart Turn doesn't know, after the 0.2 it takes to notice they stopped
+AI_PAUSE_MS = 1000  # the same for an AI shopkeeper, who only ever hears our voice
 TRANSLATE_SECS = 1.5  # how long the talker waits to have their reply translated
 LETTERS_A_SEC = 13  # how fast our voice speaks
 
@@ -146,6 +152,17 @@ class LivePrompt(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class Pauses(SileroVADAnalyzer):
+    """Hears whether someone is speaking, on the main thread.
+
+    It takes half a millisecond. Pipecat hands each piece to another thread and waits for it, and when the main one is
+    busy that takes longer than the sound itself. On the live server it fell 17 seconds behind.
+    """
+
+    async def analyze_audio(self, buffer: bytes) -> VADState:
+        return self._run_analyzer(buffer)
+
+
 class Ear(FrameProcessor):
     """Follows who is speaking, and keeps the sound of each reply so the customer can check any answer by ear."""
 
@@ -216,6 +233,7 @@ class Voice:
         system: Callable[[list[dict]], Awaitable[str]],  # given the talk so far
         language: str,
         speaks_first: bool = False,
+        hears_people: bool = True,
     ):
         key = os.environ["SARVAM_API_KEY"]
         self.transport = LiveKitTransport(
@@ -233,7 +251,7 @@ class Voice:
                 # Tamil has one letter for k and g, so "gas" and "case" look the same unless English stays English.
                 mode="transcribe" if language == HINDI else "codemix",
                 stream_type="fast",
-                silence_duration_ms=PAUSE_MS,
+                silence_duration_ms=PAUSE_MS if hears_people else AI_PAUSE_MS,
             ),
         )
         llm = SarvamLLMService(
@@ -243,7 +261,9 @@ class Voice:
             api_key=key,
             settings=SarvamTTSService.Settings(model="bulbul:v4-flash", voice=voice, language=Language(language)),
         )
-        if SPEECH[language].knows_pauses:
+        if not hears_people:
+            stop = ExternalUserTurnStopStrategy()  # Saaras says when, which costs this server nothing
+        elif SPEECH[language].knows_pauses:
             # A model listens for whether their sentence sounds finished, and Saaras for the silence after it.
             whole = LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=LONG_PAUSE_SECS))
             stop = TurnAnalyzerUserTurnStopStrategy(turn_analyzer=whole)
@@ -253,7 +273,7 @@ class Voice:
         self.user, self.assistant = LLMContextAggregatorPair(
             self.context,
             user_params=LLMUserAggregatorParams(
-                vad_analyzer=SileroVADAnalyzer(),
+                vad_analyzer=Pauses() if hears_people else None,
                 user_turn_strategies=UserTurnStrategies(start=[CutIn()], stop=[stop]),
                 # People say hello as they pick up. That mustn't cut off the line that says we are an AI. The mute ends
                 # with that line, so they can cut into the next one.
@@ -292,7 +312,7 @@ class Call:
         self._on_change = on_change
         self._reading = asyncio.Lock()
         self._unread: list[str] = []
-        self.english: dict[str, str] = {}  # what was said, for the customer to read
+        self.english = dict(ENGLISH) if self.language == HINDI else {}  # what was said, for the customer to read
         self._translations: dict[str, asyncio.Task] = {}
         self._translating = asyncio.Lock()
         self._jobs: set[asyncio.Task] = set()
@@ -396,6 +416,7 @@ class Call:
     def _we_said(self, line: str) -> None:
         self.talk.append({"who": "caller", "text": line})
         self._job(self._english(line))
+        self._job(self._subtitles())
 
     async def _instructions(self, talk: list[dict]) -> str:
         """What the talker is told before each reply. It goes by our last line and what they said to that."""
@@ -427,7 +448,7 @@ class Call:
         return self.english[text]
 
     async def _subtitles(self) -> None:
-        """A Hindi shop's lines in English, for the customer alone. What fails goes along with the next reply."""
+        """A Hindi shop's lines in English, for the customer alone. What fails goes along with the next line."""
         if self.language != HINDI:
             return
         async with self._translating:
@@ -447,6 +468,7 @@ class Call:
         logger.info(f"[{self.shop}] shop:   {reply}")
         asked = self.said[-1] if self.said else ""
         self.talk.append({"who": "shop", "text": reply})
+        self._job(self._subtitles())
         self._on_change()
         async with self._reading:  # replies are read in the order they were spoken
             asked, own_words, reply = await self._english(asked), reply, await self._english(reply)
@@ -471,7 +493,6 @@ class Call:
             still_open = self.board.pending(self.shop)
             going_nowhere = still_open == was_open and not self.board.shops[self.shop].asks
             self._stalled = self._stalled + 1 if going_nowhere else 0
-        self._job(self._subtitles())
         if not still_open or self._stalled >= MAX_STALLED:
             await self._close()
             return
@@ -714,7 +735,7 @@ class PracticeShop:
         async def system(_: list[dict]) -> str:
             return prompts.practice_shop(facts, language)
 
-        self.voice = Voice(room, "practice-shop", voice, self.MODEL, system, language)
+        self.voice = Voice(room, "practice-shop", voice, self.MODEL, system, language, hears_people=False)
 
         @self.voice.transport.event_handler("on_participant_disconnected")
         async def left(_, participant):

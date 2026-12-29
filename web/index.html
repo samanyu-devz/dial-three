@@ -127,10 +127,10 @@
   .say { width: fit-content; max-width: 95%; margin: 0 0 .4rem; padding: .45rem .75rem 0; border: 0 solid transparent; border-bottom-width: .2rem; border-radius: 12px; line-height: 1.45; }
   .ours { background: var(--deep); border-bottom-left-radius: 2px; }
   .theirs { background: #fff; color: var(--ink); margin-left: auto; border-bottom-right-radius: 2px; }
-  .say small { display: block; font-size: .92em; color: color-mix(in srgb, currentColor 78%, transparent); }
+  .say small { display: block; font-size: 1em; font-weight: 600; } /* the same in English, which is what most customers read */
   /* Cut just short of the last line's end, because marks above the next line reach up into it. */
   #live .say { --lines: 3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); max-height: calc(var(--lines) * 1.45em + .4em); overflow: hidden; }
-  #live .say:has(small) { --lines: 6; } /* what was said, and the same in English */
+  #live .say:has(small) { --lines: 12; } /* the English comes last, so a tighter limit would cut that off */
   #live .say:last-child { animation: said .3s ease-out; }
   .qr { display: block; width: min(100%, 10.5rem); background: #fff; border-radius: 8px; }
   .do { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
@@ -139,7 +139,8 @@
 
   #bill td { padding-top: .3rem; padding-bottom: .5rem; }
   #bill th { font-size: 1.35rem; font-weight: 800; font-stretch: 110%; padding-top: .95rem; }
-  #bill .quiet { display: block; padding-top: .75rem; }
+  #bill .quiet { display: block; padding-top: .75rem; font-weight: 700; }
+  #bill .why { display: block; font-size: 1rem; line-height: 1.3; margin-top: .15rem; }
   .meter { container-type: inline-size; background: var(--deep); border-radius: 8px; margin: 0 calc(-.3 * var(--pad)); padding: .85rem .9rem .45rem; min-height: 5.6rem; }
   .meter strong { position: relative; display: block; width: fit-content; color: var(--lit); font-size: min(2.7rem, 150cqi / var(--digits)); font-weight: 800; line-height: .95; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
   .meter small { display: block; margin-top: .45rem; font-size: 1rem; line-height: 1.25; }
@@ -253,7 +254,7 @@
     #asks input { flex-basis: 10rem; }
   }
   @media (max-width: 30rem) {
-    #live .say, #live .say:has(small) { --lines: 4; }
+    #live .say { --lines: 4; }
     #live .say:has(small) span { display: none; } /* no room for both */
     #live .say small { display: inline; font-size: inherit; color: inherit; }
     #live .say:not(:last-child) { display: none; }
@@ -588,7 +589,7 @@ function draw() {
   $('hint').hidden = !shops.some((shop) => shop.total !== null)
   $('live').hidden = over
   const mixed = shops.some((shop) => shop.language !== shops[0].language)
-  const doing = ({ state, language }) => (mixed && SPOKEN[state] ? `${SPOKEN[state]} ${nameOf(language)}` : STATES[state])
+  const doing = (shop) => (silent(shop) ? 'Never replied' : mixed && SPOKEN[shop.state] ? `${SPOKEN[shop.state]} ${nameOf(shop.language)}` : STATES[shop.state])
 
   shops.forEach((shop, n) => {
     const th = put($('shops'), `shop${n}`, 'th', [shop.state, shop.practice], () => [el('div', { className: `shop ${shop.state}` },
@@ -669,7 +670,7 @@ const inOrder = (questions) => [...questions].sort((a, b) => ORDER.indexOf(a.kin
 const inEnglish = (shop, text) => shop.english?.[text]
 const say = ({ who, text }, shop) => el('p', { className: who === 'caller' ? 'say ours' : 'say theirs' },
   el('b', { textContent: who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang: shop.language ?? 'hi', textContent: text }),
-  ...(inEnglish(shop, text) ? [el('small', { textContent: inEnglish(shop, text) })] : []))
+  ...(inEnglish(shop, text) ? [el('small', { lang: 'en', textContent: `“${inEnglish(shop, text)}”` })] : []))
 
 /** Which shops on the phone have yet to answer something another shop brought up. */
 const stillToAsk = ({ id, raised_by }) => state.shops.flatMap((shop, n) =>
@@ -718,7 +719,8 @@ function verdict() {
     if (talking.length) return [talking.length === 3 ? 'Talking to all three shops.' : `Talking to ${list(talking.map((shop) => shop.name))}.`, '']
     return [shops.every((shop) => shop.state === 'ringing') ? 'Three lines are ringing.' : 'Waiting for someone to answer.', '']
   }
-  if (!best) return ['No shop gave a full price.', '']
+  const unpriced = shops.filter((shop) => shop.total === null)
+  if (!best) return ['No shop gave a full price.', shops.every(silent) ? 'None of them replied, so there is nothing to compare. Try again in a minute.' : unpriced.map((shop) => `${shop.name}: ${noPrice(shop)}`).join(' ')]
   const because = []
   const when = questions.find((question) => question.kind === 'when')?.id
   const [cheaper] = shops.filter((shop) => shop.total !== null && shop.total < best.total && shop.late > best.late).sort((a, b) => a.total - b.total)
@@ -731,6 +733,7 @@ function verdict() {
   const same = parts.filter((part) => !changes.includes(part)).map(({ label }) => inSentence(label))
   if (same.length && winners.length === 1) because.push(`${names} stays the best choice even if the ${list(same, 'disjunction')} is needed.`)
   if (unsure.length) because.push(`${list(unsure)} could be better, but didn’t give every charge.`)
+  if (unpriced.length) because.push(`${list(unpriced.map((shop) => shop.name))} ${unpriced.length > 1 ? 'aren’t' : 'isn’t'} in the comparison, as there is no price from them.`)
   const why = because.join(' ')
   if (best.late === NEVER) return [`No shop said it can do this ${inTime(within)}.`, `${names} ${are} cheapest at ${rupees(best.total)}. ${why}`]
   if (best.late) return [`No shop can do it ${inTime(within)}.`, `${names} ${are} the soonest: ${rupees(best.total)}, ${onDay(best.cells[when].days)}. ${why}`]
@@ -752,8 +755,20 @@ function breakdown(shop) {
   return parts.length > 1 ? parts.join(' + ') : ''
 }
 
+/** Whether the call went through but nobody at the other end said a word. */
+const silent = (shop) => shop.state === 'done' && !shop.talk.some(({ who }) => who === 'shop')
+
+/** Why there is no price, or it looks as if the page is broken. */
+function noPrice(shop) {
+  if (shop.state === 'skipped') return 'Nobody took this call.'
+  if (shop.state === 'failed') return 'The call couldn’t connect.'
+  if (silent(shop)) return `${shop.practice ? 'The AI shopkeeper' : 'The shop'} never replied, so we hung up.`
+  if (shop.cells[state.questions.find(({ kind }) => kind === 'price').id].state === 'wont_say') return 'They wouldn’t give a price.'
+  return 'The call ended before they gave one.'
+}
+
 function bill(td, shop, won) {
-  if (shop.total === null) return [shop.live ? el('span', { className: 'blank' }) : el('span', { className: 'quiet', textContent: 'No price' })]
+  if (shop.total === null) return shop.live ? [el('span', { className: 'blank' })] : [el('span', { className: 'quiet', textContent: 'No price' }), el('small', { className: 'why', textContent: noPrice(shop) })]
   const before = td.total ?? shop.total
   td.total = shop.total
   const figure = el('span')
@@ -817,7 +832,7 @@ function cell(question, shop, n, cord) {
     if (shop.state !== 'talking') return [line(el('span', { className: 'blank' }))]
     return [line(el('span', { className: 'quiet', textContent: question.raised_by ? 'Asking next' : 'Not yet' }))]
   }
-  if (answer === 'not_asked') return [line(el('span', { className: 'quiet', textContent: 'Not asked' }))]
+  if (answer === 'not_asked') return [line(el('span', { className: 'quiet', textContent: silent(shop) ? 'No reply' : 'Not asked' }))]
   const late = question.kind === 'when' && answer === 'answered' && shop.late && shop.late !== NEVER
   const words = inWords(question, shop) + (late ? ', too late' : '')
   const said = inEnglish(shop, quote) ?? quote
