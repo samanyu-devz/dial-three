@@ -150,10 +150,13 @@ class Ear(FrameProcessor):
     """Follows who is speaking, and keeps the sound of each reply so the customer can check any answer by ear."""
 
     LEAD, LIMIT = 1, 20  # seconds kept before the first word, and at most
+    # LiveKit sends 10 ms at a time. Every later step handles each piece, and with three AI shopkeepers that kept the
+    # one processor core we can use so busy that the calls fell behind and went silent.
+    PIECE_SECS = 0.04
 
     def __init__(self):
         super().__init__()
-        self._sound, self._rate = bytearray(), 16000
+        self._sound, self._piece, self._rate = bytearray(), bytearray(), 16000
         self._replying = self.they_speak = self.we_speak = False
         self.our_turn = True  # whether the line is waiting for us rather than for them
         self.we_began: float | None = None  # when our present line reached them
@@ -179,6 +182,11 @@ class Ear(FrameProcessor):
             self._rate = frame.sample_rate
             self._sound += frame.audio
             self._trim(self.LIMIT if self._replying else self.LEAD)
+            self._piece += frame.audio
+            if len(self._piece) < self.PIECE_SECS * self._rate * 2:
+                return
+            frame.audio, frame.num_frames = bytes(self._piece), len(self._piece) // 2
+            self._piece.clear()
         await self.push_frame(frame, direction)
 
     def _trim(self, seconds: int) -> None:
@@ -262,6 +270,7 @@ class Voice:
             name=f"{room}-{identity}",
             observers=[self.latency],
             enable_rtvi=False,
+            enable_turn_tracking=False,  # nobody reads it, and it looks at every piece of sound
             cancel_runner_on_idle_timeout=False,
             # Hang up if Sarvam turns us away, rather than leave a shopkeeper listening to nothing.
             processor_unusable_policy=ProcessorUnusablePolicy.CANCEL,

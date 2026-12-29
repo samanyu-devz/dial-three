@@ -648,6 +648,23 @@ def test_silence_after_a_line_that_asked_nothing_is_filled(calls):
     asyncio.run(run())
 
 
+def test_sound_goes_on_in_pieces_big_enough_for_the_server_to_keep_up_with():
+    async def run():
+        ear, sent = Ear(), []
+
+        async def push(frame, _):
+            sent.append((frame.audio, frame.num_frames))
+
+        ear.push_frame = push
+        for n in range(10):  # LiveKit sends 10 ms at a time
+            frame = InputAudioRawFrame(audio=bytes([n]) * 320, sample_rate=16000, num_channels=1)
+            await ear.process_frame(frame, FrameDirection.DOWNSTREAM)
+        assert [(len(sound), frames) for sound, frames in sent] == [(1280, 640)] * 2
+        assert b"".join(sound for sound, _ in sent) == b"".join(bytes([n]) * 320 for n in range(8))
+
+    asyncio.run(run())
+
+
 def test_a_clip_holds_the_reply_with_a_second_before_it():
     async def run():
         ear = Ear()
