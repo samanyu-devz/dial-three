@@ -83,6 +83,21 @@
   #practice:hover { background: var(--pressed); }
   #recorded { margin: .5rem 0 0; font-weight: 600; }
 
+  /* The answer, written out like a shop's bill */
+  #progress:has(#slip:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 25rem); gap: 0 clamp(1.5rem, 5vw, 4.5rem); align-items: center; margin-bottom: 1.8rem; }
+  #slip { background: #fff; padding: 1.1rem 1.3rem 1.5rem; animation: print .7s ease-out;
+    -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 14px 100%; }
+  #slip header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; border-bottom: 3px solid var(--board); padding-bottom: .15rem; }
+  #slip h2 { overflow-wrap: anywhere; }
+  #slip dl { margin: .55rem 0 0; }
+  #slip dl div { display: flex; align-items: baseline; gap: .5rem; padding: .16rem 0; }
+  #slip dl div::before { content: ""; order: 1; flex: 1; min-width: 1rem; border-bottom: 2px dotted var(--faded); }
+  #slip dt { min-width: 0; } #slip dd { order: 2; margin: 0; font-weight: 700; text-align: right; max-width: 62%; }
+  #slip .sum { color: var(--board); font-size: 1.55rem; font-weight: 800; margin-top: .3rem; padding-top: .4rem; border-top: 3px solid var(--board); }
+  #slip .sum dd { font-weight: 800; }
+  #slip .saved { margin: .1rem 0 0; font-weight: 700; color: var(--red); }
+  #slip button { width: 100%; margin-top: .8rem; }
+
   /* The painted rate board */
   .sign { position: relative; background: var(--board); color: #fff; border-radius: 12px; padding: 1.15rem 9px 9px; }
   .sign::after { content: ""; position: absolute; inset: 7px; border: 2px solid var(--lit); border-radius: 7px; pointer-events: none; }
@@ -99,6 +114,9 @@
   .shop { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 0 .65rem; }
   .shop b { font-size: 1.35rem; font-weight: 800; font-stretch: 110%; line-height: 1.15; overflow-wrap: anywhere; padding-top: .2em; }
   .shop time { color: var(--lit); font-size: 1.35rem; font-weight: 700; line-height: 1; padding-top: .2em; font-variant-numeric: tabular-nums; }
+  .done-so-far { grid-column: 2 / -1; height: 4px; margin: .35rem 0 .3rem; border-radius: 2px; background: var(--deep); overflow: hidden; }
+  .done-so-far::before { content: ""; display: block; height: 100%; background: var(--lit); transform: scaleX(var(--share, 0)); transform-origin: left; transition: transform .6s ease-out; }
+  .shop:not(.talking) .done-so-far { visibility: hidden; }
   .shop small { grid-column: 2 / -1; color: var(--pale); font-size: .95rem; line-height: 1.25; }
   .receiver { width: 2.3rem; margin-top: .75rem; fill: var(--lit); grid-row: 1 / 3; transition: transform .3s; }
   .ringing .receiver { animation: ring 1.5s ease-in-out infinite; }
@@ -144,7 +162,11 @@
   .value:hover .play { background: #fff; }
   .playing .play { background: #fff; animation: pulse .9s ease-in-out infinite; }
   .quote { display: block; font-size: 1rem; line-height: 1.3; color: var(--pale); }
+  button.value { position: relative; }
+  button.value::after { content: ""; position: absolute; inset: -.55rem -.5rem; } /* big enough for a thumb */
+  .sooner { display: block; margin-top: .15rem; color: var(--lit); font-weight: 600; line-height: 1.25; }
   .quiet { color: var(--pale); padding-top: .2em; }
+  #rows .pick { background: rgb(255 255 255 / .1); }
   .blank { display: block; width: 4.5rem; border-bottom: 2px dotted var(--faded); height: 1.3rem; }
 
   /* A charge one shop mentioned, on its way to the others */
@@ -187,6 +209,7 @@
   @keyframes raised { from { background: #fff; } }
   @keyframes reach { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 -1rem 0 0); } }
   @keyframes pull { to { -webkit-mask-position: 11px 0; } }
+  @keyframes print { from { clip-path: inset(0 0 100% 0); transform: translateY(-.6rem); } to { clip-path: inset(0); } }
   @keyframes rise { from { transform: translateY(100%); } }
 
   @media (max-width: 52rem) {
@@ -208,6 +231,9 @@
     td { padding-top: .3rem; }
     #live td { height: auto; min-height: 9rem; }
     #bill th { padding-top: .3rem; font-size: 1.2rem; }
+    #progress:has(#slip:not([hidden])) { grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
+    #slip { width: 100%; max-width: 30rem; }
+    .done-so-far { grid-column: 1 / -1; grid-row: 3; margin: .1rem 0 .25rem; }
     .shop { grid-template-columns: auto 1fr; gap: 0 .45rem; }
     .receiver { width: 1.7rem; margin-top: .2rem; grid-row: auto; }
     .shop b { grid-column: 1 / -1; grid-row: 2; font-size: 1.1rem; font-stretch: 82%; }
@@ -252,7 +278,7 @@
     <section class="pitch" data-when="start">
       <div>
         <h1><span>One question.</span> <span>Three shops.</span> <span>One clear answer.</span></h1>
-        <p class="lead">An AI phones all three at the same time, in Hindi or Tamil. If one shop mentions a charge you didn’t know about, it asks the other two before they hang up.</p>
+        <p class="lead">An AI phones all three at the same time, in Hindi or Tamil. If one shop mentions a charge you didn’t know about, it asks the other two before they hang up. If one is slow, it asks for an earlier day.</p>
       </div>
       <form id="request">
         <label for="text">What do you need?</label>
@@ -263,6 +289,7 @@
         <div class="examples">
           <span>Try</span>
           <button type="button" data-example="1.5 ton split AC service at home, today or tomorrow">AC service</button>
+          <button type="button" data-example="My ceiling fan has stopped working, maybe it needs a new condenser">Fan repair</button>
           <button type="button" data-example="Redmi Note 13 screen replacement, today if possible">Phone screen</button>
           <button type="button" data-example="1 kg eggless chocolate cake for Sunday, delivered">Birthday cake</button>
         </div>
@@ -281,9 +308,12 @@
     </section>
 
     <section id="progress" data-when="calls">
-      <h1 id="verdict"></h1>
-      <p id="because"></p>
-      <p id="recorded" hidden></p>
+      <div>
+        <h1 id="verdict"></h1>
+        <p id="because"></p>
+        <p id="recorded" hidden></p>
+      </div>
+      <article id="slip" aria-label="The best answer, written out" hidden></article>
       <div id="invite">
         <p><span id="how"></span> No one around? AI shopkeepers can pick up.</p>
         <button id="practice"></button>
@@ -435,7 +465,7 @@ function open() {
   document.querySelectorAll('[data-made]').forEach((node) => node.remove())
   scrollTo(0, 0) // the button that starts the calls is at the bottom of the form
   $('trouble').textContent = $('verdict').textContent = $('because').textContent = $('asked').textContent = ''
-  $('invite').hidden = $('recorded').hidden = $('hint').hidden = true
+  $('invite').hidden = $('recorded').hidden = $('hint').hidden = $('slip').hidden = true
   url = state = known = null
   if (!id) return example()
   if (id === 'recording') return replay()
@@ -562,8 +592,10 @@ function draw() {
 
   shops.forEach((shop, n) => {
     const th = put($('shops'), `shop${n}`, 'th', [shop.state, shop.practice], () => [el('div', { className: `shop ${shop.state}` },
-      receiver(), el('b', { textContent: shop.name }), el('time'),
+      receiver(), el('b', { textContent: shop.name }), el('time'), el('i', { className: 'done-so-far' }),
       el('small', { textContent: doing(shop) + (shop.practice ? ', AI shopkeeper' : '') }))])
+    const answers = Object.values(shop.cells)
+    th.querySelector('.done-so-far').style.setProperty('--share', answers.filter((answer) => answer.state !== 'asking').length / answers.length)
     th.scope = 'col'
     th.setAttribute('role', 'columnheader')
 
@@ -581,9 +613,12 @@ function draw() {
     td.setAttribute('role', 'cell')
   })
 
+  const [winner] = over ? bestShops() : []
+  $('slip').hidden = !winner || !url
+  if (!$('slip').hidden) put($('slip'), 'slip', 'div', [winner, shops.map((shop) => shop.total)], () => slip(winner))
+
   const news = []
-  const order = ['price', 'extra', 'maybe', 'when', 'info']
-  const rows = [...questions].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || !a.raised_by - !b.raised_by)
+  const rows = inOrder(questions)
   for (const [place, question] of rows.entries()) {
     const raised = question.raised_by
     const from = shops.findIndex((shop) => shop.name === raised)
@@ -604,6 +639,7 @@ function draw() {
       const answer = shop.cells[question.id]
       const td = put(row, `cell${n}`, 'td', [answer, inEnglish(shop, answer.quote), answer.state === 'asking' && shop.state, cord, question.kind === 'when' && shop.late], () => cell(question, shop, n, cord))
       td.style.setProperty('--hop', Math.abs(n - from) - 1) // how many shops the question passes on its way here
+      td.classList.toggle('pick', over && bestShops().includes(shop))
       td.setAttribute('role', 'cell')
     })
     if (known && !known.has(question.id)) {
@@ -628,6 +664,8 @@ function draw() {
   tick()
 }
 
+const ORDER = ['price', 'extra', 'maybe', 'when', 'info']
+const inOrder = (questions) => [...questions].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || (a.id === 'other') - (b.id === 'other'))
 const inEnglish = (shop, text) => shop.english?.[text]
 const say = ({ who, text }, shop) => el('p', { className: who === 'caller' ? 'say ours' : 'say theirs' },
   el('b', { textContent: who === 'caller' ? 'Our AI: ' : 'Shop: ' }), el('span', { lang: shop.language ?? 'hi', textContent: text }),
@@ -739,26 +777,56 @@ function roll(node, from, to) {
   step(began)
 }
 
+/** An answer in as few words as it takes. */
+function inWords({ id, kind }, shop) {
+  const { state: answer, value, amount, percent } = shop.cells[id]
+  if (answer === 'wont_say') return 'Wouldn’t say'
+  if (answer !== 'answered') return 'Not asked'
+  if (['when', 'info'].includes(kind)) return value.replace(/^./, (letter) => letter.toUpperCase())
+  if (amount) return rupees(amount)
+  if (kind === 'price') return 'Free'
+  if (id === 'other' && amount === 0) return 'Nothing else'
+  return amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Costs extra'
+}
+
+/** The best shop's answers as lines of a bill: what is paid, what is included, and what they promised. */
+function slip(shop) {
+  const lines = inOrder(state.questions).filter(({ id }) => id !== 'other' || shop.cells[id].amount).map((question) => {
+    const words = inWords(question, shop)
+    return [question.label, question.kind === 'maybe' && words.startsWith('₹') ? `${words} if needed` : words === 'No extra' ? 'Included' : words]
+  })
+  const dearest = Math.max(...state.shops.filter((other) => other.complete).map((other) => other.total))
+  const row = ([label, words], className = '') => el('div', { className }, el('dt', { textContent: label }), el('dd', { textContent: words }))
+  const others = state.shops.filter((other) => other !== shop).map((other) => `${other.name}: ${other.total === null ? 'no price' : rupees(other.total) + (other.complete ? '' : ' plus charges they didn’t give')}`)
+  const who = shop.practice ? 'AI shopkeeper, not a real quote' : ''
+  const copy = el('button', { textContent: 'Copy this answer' })
+  const text = [state.text, `Best: ${shop.name}, ${rupees(shop.total)}${who && ` (${who})`}`, ...lines.map((line) => line.join(': ')), ...others].filter(Boolean).join('\n')
+  copy.onclick = () => navigator.clipboard.writeText(text).then(() => { copy.textContent = 'Copied' }, () => prompt('Copy this answer', text))
+  return [
+    el('header', {}, el('h2', { textContent: shop.name }), el('span', { textContent: who })),
+    el('dl', {}, ...lines.map((line) => row(line)), row(['Full bill', rupees(shop.total)], 'sum')),
+    ...(dearest > shop.total ? [el('p', { className: 'saved', textContent: `${rupees(dearest - shop.total)} less than the dearest shop` })] : []),
+    copy,
+  ]
+}
+
 function cell(question, shop, n, cord) {
-  const { state: answer, value, amount, percent, quote, turn } = shop.cells[question.id]
+  const { state: answer, value, was, quote, turn } = shop.cells[question.id]
   const line = (...inside) => el('div', { className: 'cell' }, ...inside, ...(cord ? [el('i', { className: `cord ${cord}` })] : []))
   if (answer === 'asking') {
     if (shop.state !== 'talking') return [line(el('span', { className: 'blank' }))]
     return [line(el('span', { className: 'quiet', textContent: question.raised_by ? 'Asking next' : 'Not yet' }))]
   }
   if (answer === 'not_asked') return [line(el('span', { className: 'quiet', textContent: 'Not asked' }))]
-  let words = value?.replace(/^./, (letter) => letter.toUpperCase())
-  if (answer === 'wont_say') words = 'Wouldn’t say'
-  else if (question.kind === 'when') words += shop.late && shop.late !== NEVER ? ', too late' : ''
-  else if (question.kind !== 'info' && amount) words = rupees(amount)
-  else if (question.kind === 'price') words = 'Free'
-  else if (question.kind !== 'info') words = amount === 0 ? 'No extra' : percent ? `${percent}% extra` : 'Costs extra'
+  const late = question.kind === 'when' && answer === 'answered' && shop.late && shop.late !== NEVER
+  const words = inWords(question, shop) + (late ? ', too late' : '')
   const said = inEnglish(shop, quote) ?? quote
   const heard = el('span', { className: 'quote', lang: /[\u0900-\u0d7f]/.test(said) ? shop.language ?? 'hi' : 'en', textContent: `“${said}”` })
+  const notes = value === 'Named above' ? [] : [heard, ...(was ? [el('span', { className: 'sooner', textContent: `We asked for sooner. First they said: ${inSentence(was)}.` })] : [])]
   if (!url) return [line(el('span', { className: 'value' }, el('span', { textContent: words }))), heard] // the example has no sound
   const button = el('button', { className: 'value', title: 'Hear them say it' }, el('span', { textContent: words }), el('i', { className: 'play' }, triangle()))
   button.onclick = () => play(button, `${url}/shops/${n}/clips/${turn}.wav`)
-  return [line(button), heard]
+  return [line(button), ...notes]
 }
 
 const onlyHere = () => !state.public_url && ['localhost', '127.0.0.1'].includes(location.hostname) // a phone can't open this address
