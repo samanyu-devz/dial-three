@@ -6,7 +6,7 @@ Many local shops in India don't publish prices, so finding one means phoning sev
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too, each in its own language. You compare full prices, not opening prices.
 
-> Status, 28 December 2026: it works in Hindi and Tamil. In the scored test calls between AIs on 26 December, every price and extra charge in the table matched what was said, and no figure was invented. Replies took about 1.4 seconds in Hindi and 1.6 in Tamil. On 27 December someone who had never seen it used it, with AI shopkeepers. They got to a full price with a little help, then asked how each total adds up, so every bill now shows that. No one who speaks Tamil has checked its lines yet.
+> Status, 29 December 2026: it works in Hindi and Tamil. In the scored test calls between AIs on 26 December, every price and extra charge in the table matched what was said, and no figure was invented. Replies took about 1.4 seconds in Hindi and 1.6 in Tamil. On 27 December someone who had never seen it used it, with AI shopkeepers. They got to a full price with a little help, then asked how each total adds up, so every bill now shows that. Asking about other charges only once, asking for an earlier day and asking about the guarantee are new on 29 December. They pass the automatic tests, but haven't been scored in real calls yet. No one who speaks Tamil has checked its lines yet.
 
 ## What you see
 
@@ -16,10 +16,12 @@ The part that needs three calls at once: when one shop mentions a charge you did
 4. If a shop asks something you didn't mention, the question comes to your screen and your answer goes back into the call.
 5. Under each full bill you see how it adds up, such as ₹600 + ₹50 cake box. The pick is the lowest full bill among the shops that can do it in time. The app works out how soon you need it: a broken fan can't wait, a routine service can. If it guesses wrong, change it under "When".
 6. A charge that applies only if something turns out to be needed ("अगर कॉइल बदलनी पड़ी तो 2400") stays out of the bill and gets its own row. If it would change the pick, the page says so.
+7. If a shop is slow, the caller asks once whether it can be sooner. The table shows the new day and the one they gave first. Repairs and services are asked about their guarantee as well.
+8. When the calls are over, the best shop's answers are written out as one bill that you can copy.
 
 ## Rules the caller follows
 
-It says it is an AI and that the call is recorded in its first line, and talking over that line doesn't cut it off. After that a shop can interrupt it, and a "हाँ जी" while it speaks doesn't count as one. It never bargains, books or agrees to anything. It never mentions other shops, and if asked about them it says it can't talk about that. It says each price back, so a shop can correct one it misheard.
+It says it is an AI and that the call is recorded in its first line, and talking over that line doesn't cut it off. After that a shop can interrupt it, and a "हाँ जी" while it speaks doesn't count as one. It never bargains over the price, books or agrees to anything. It asks about other charges once, and not at all if the shop has already named its own. It never mentions other shops, and if asked about them it says it can't talk about that. It says each price back, so a shop can correct one it misheard.
 
 Some rules don't depend on the AI behaving. An answer is stored only if the shop's own words contain it, and a price only if that figure was spoken. Otherwise the shop is asked to say it again. And a charge a shop called extra doesn't become free because it then says "nothing else": it is asked how much.
 
