@@ -88,7 +88,7 @@ docker build -t dial-three .
 docker run -p 8000:8000 --env-file .env dial-three
 ```
 
-Any host that keeps one container running will do. It has to be a single process, because live calls are held in its memory. In a test on a laptop, five requests in a row, each with three calls to AI shopkeepers, never took more than about 330 MB.
+Any host that keeps one container running will do. Run only one copy, because live calls are held in its memory. The app starts a second process by itself for the AI shopkeepers, so give it two processor cores and 1 GB of memory. On the live server, one request with three AI shopkeepers peaked at about 700 MB and 1.3 cores.
 
 On [Railway](https://railway.com), deploy from this repository, add the four values from `.env.example`, generate a domain, and set the draining time to 15 seconds so that calls are hung up properly. Updating the live app ends any calls in progress.
 
