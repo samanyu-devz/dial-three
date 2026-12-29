@@ -4,6 +4,8 @@ One question. Three shops. One clear answer.
 
 **Try it live: https://dial-three-production.up.railway.app** (AI shopkeepers can answer the calls, so you can try it alone)
 
+**Watch the demo: https://youtu.be/dDCeh1i-Sl0**
+
 Many local shops in India don't publish prices, so finding one means phoning several and asking the same thing each time. Dial Three makes those calls for you: three at once, in Hindi and Tamil (More languages coming soon..), with every answer in one table.
 
 The part that needs three calls at once: when one shop mentions a charge you didn't know about ("गैस का अलग से लगेगा"), it becomes a new row, and the shops still on the line are asked about it too, each in its own language. You compare full prices, not opening prices.
