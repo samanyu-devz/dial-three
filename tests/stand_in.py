@@ -30,10 +30,10 @@ from pipecat.audio.turn.smart_turn.base_smart_turn import BaseSmartTurn
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.transports.livekit import transport as livekit
 
-from app import call, prompts
+from app import call, prompts, server, shopkeepers
 from app import sarvam as sarvam_requests
 from app.languages import HINDI, SPEECH
-from tests.scripted import FAKE_KEYS, IN_ENGLISH, IN_TAMIL, PLAN, TAMIL, answer, condition, found
+from tests.scripted import FAKE_KEYS, IN_ENGLISH, IN_TAMIL, PLAN, TAMIL, NoShopkeepers, answer, condition, found
 
 LETTER = 0.07  # seconds of speech per letter
 THINK = 0.3  # seconds each service takes to begin its answer
@@ -177,6 +177,19 @@ class Ending(BaseSmartTurn):
     def _predict_endpoint(self, sound: np.ndarray) -> dict:
         last = round(float(sound[sound > 0][-1]) * 32768) if sound.any() else 0
         return {"prediction": int(not LINES.get(last, "").endswith("...")), "probability": 1.0}
+
+
+class Shopkeepers(NoShopkeepers):
+    """In this process, because that is where the stand-in's rooms are."""
+
+    def __init__(self):
+        self._playing: set[asyncio.Task] = set()
+
+    async def answer(self, room: str, facts: str, voice: str, language: str) -> None:
+        job = {"room": room, "facts": facts, "voice": voice, "language": language}
+        playing = asyncio.create_task(shopkeepers._play(job))
+        self._playing.add(playing)
+        playing.add_done_callback(self._playing.discard)
 
 
 sarvam = FastAPI()
@@ -356,12 +369,12 @@ def reader(prompt: str) -> dict:
 @contextlib.asynccontextmanager
 async def running():
     """Start the stand-in and point the app at it."""
-    server = uvicorn.Server(uvicorn.Config(sarvam, port=0, log_level="error"))
-    server.capture_signals = contextlib.nullcontext  # Ctrl+C belongs to the app
-    serving = asyncio.create_task(server.serve())
-    while not server.started:
+    stand_in = uvicorn.Server(uvicorn.Config(sarvam, port=0, log_level="error"))
+    stand_in.capture_signals = contextlib.nullcontext  # Ctrl+C belongs to the app
+    serving = asyncio.create_task(stand_in.serve())
+    while not stand_in.started:
         await asyncio.sleep(0.01)
-    here = f"127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    here = f"127.0.0.1:{stand_in.servers[0].sockets[0].getsockname()[1]}"
 
     class Hearing(call.SarvamRealtimeSTTService):
         def __init__(self, **options):
@@ -384,11 +397,12 @@ async def running():
         swap.setattr(call, "SileroVADAnalyzer", Meter)
         swap.setattr(call, "LocalSmartTurnAnalyzerV3", Ending)
         swap.setattr(livekit, "LiveKitTransportClient", Room)
+        swap.setattr(server, "shopkeepers", Shopkeepers())
         swap.setattr(sarvam_requests, "_client", lambda: client)
         swap.setattr(sarvam_requests, "URL", f"http://{here}")
         yield
     Room.rooms.clear()
-    server.should_exit = True
+    stand_in.should_exit = True
     await serving
 
 

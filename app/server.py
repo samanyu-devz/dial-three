@@ -28,9 +28,10 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app import planner
 from app.board import Board
-from app.call import Call, PracticeShop, token
+from app.call import Call, token
 from app.languages import HINDI, SPEECH
 from app.sarvam import SarvamError, transcribe
+from app.shopkeepers import Shopkeepers
 
 load_dotenv()
 # Conversations are logged below this level, and we promise to delete them. Lower it only while testing.
@@ -140,7 +141,7 @@ class Session:
         if practice:
             n, language = self.seats.index(seat), self.board.shops[seat.name].language
             facts, voice = planner.practice_facts(self.plan, n), SPEECH[language].shopkeepers[n]
-            await PracticeShop(room, facts, voice, language).start(runner)
+            await shopkeepers.answer(room, facts, voice, language)
         line = asyncio.create_task(_run(runner, seat.call))
         lines.add(line)
         line.add_done_callback(lines.discard)
@@ -166,6 +167,7 @@ async def _run(runner: WorkerRunner, call: Call) -> None:
 
 sessions: dict[str, Session] = {}
 lines: set[asyncio.Task] = set()  # the calls now running
+shopkeepers = Shopkeepers()
 
 
 async def _forget_old_sessions() -> None:
@@ -180,6 +182,7 @@ async def lifespan(_: FastAPI):
     if missing := [key for key in KEYS if not os.getenv(key)]:
         raise RuntimeError(f"Fill these in in the .env file, then start again: {', '.join(missing)}")
     forgetting = asyncio.create_task(_forget_old_sessions())
+    await shopkeepers.open()
     yield
     for session in list(sessions.values()):
         await session.close()
@@ -187,6 +190,7 @@ async def lifespan(_: FastAPI):
     for job in jobs:
         job.cancel()
     await asyncio.gather(*jobs, return_exceptions=True)
+    await shopkeepers.close()
 
 
 app = FastAPI(title="Dial Three", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

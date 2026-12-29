@@ -234,11 +234,14 @@ class ScriptedCall(Call):
         self._over()
 
 
-class NoPracticeShop:
-    def __init__(self, *_):
+class NoShopkeepers:
+    async def open(self) -> None:
         pass
 
-    async def start(self, runner) -> None:
+    async def answer(self, room: str, facts: str, voice: str, language: str) -> None:
+        pass
+
+    async def close(self) -> None:
         pass
 
 
@@ -253,7 +256,7 @@ def install(set_attribute=setattr) -> None:
 
     set_attribute(call, "translate", translated)
     set_attribute(server, "Call", ScriptedCall)
-    set_attribute(server, "PracticeShop", NoPracticeShop)
+    set_attribute(server, "shopkeepers", NoShopkeepers())
     set_attribute(planner, "plan", fixed_plan)
 
 

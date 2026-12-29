@@ -86,7 +86,11 @@ def test_three_calls_fill_one_table(client, language):
 
 def test_a_tamil_shop_and_its_ai_shopkeeper_speak_tamil(client, monkeypatch):
     languages, made = [HINDI, "ta-IN", HINDI], []
-    monkeypatch.setattr(scripted.NoPracticeShop, "__init__", lambda _, room, facts, *voice: made.append(voice))
+
+    async def answer(room, facts, *voice):
+        made.append(voice)
+
+    monkeypatch.setattr(server.shopkeepers, "answer", answer)
     url = start(client, languages)
     link = state(url)["shops"][1]["link"]
     assert client.get(f"/api/shops/{link}").json()["language"] == "ta-IN"
